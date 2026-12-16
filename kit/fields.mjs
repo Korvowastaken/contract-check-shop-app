@@ -19,20 +19,70 @@ export function fieldKey(name) {
 }
 
 const PROXIED = new WeakSet();
-export function tolerant(value) {
+const isRecord = v => v && typeof v === 'object' && !Array.isArray(v);
+
+// A collection keyed by its records' own ids ({L1: {line_id: 'L1', ...}}), as some live worlds return lines, items or
+// parts, while fixtures and specs wrote a list (Halden run 1, 2026-12-16: 35 of 41 tickets crashed on
+// `order.lines.filter is not a function`). Such a value reads as an array of its records that still answers by key.
+export function isKeyedCollection(v) {
+  if (!isRecord(v)) return false;
+  const entries = Object.entries(v);
+  return entries.length > 0 && entries.every(([k, x]) => isRecord(x)
+    && Object.entries(x).some(([f, id]) => (f === 'id' || /_id$/i.test(f)) && String(id) === k));
+}
+
+/** An array of a keyed collection's records: array methods, indexes and length work; obj.L1, Object.keys/entries keep the ids. */
+function keyedList(obj) {
+  const p = new Proxy(Object.values(obj), {
+    get(t, k, r) {
+      if (typeof k === 'string' && !(k in t) && Object.hasOwn(obj, k)) return tolerant(obj[k]);
+      const v = Reflect.get(t, k, r);
+      return typeof k === 'string' && /^\d+$/.test(k) ? tolerant(v) : v;
+    },
+    has: (t, k) => k in t || (typeof k === 'string' && Object.hasOwn(obj, k)),
+    ownKeys: () => ['length', ...Object.keys(obj)],
+    getOwnPropertyDescriptor(t, k) {
+      if (typeof k === 'string' && k !== 'length' && Object.hasOwn(obj, k)) return { value: tolerant(obj[k]), writable: true, enumerable: true, configurable: true };
+      return Reflect.getOwnPropertyDescriptor(t, k);
+    },
+  });
+  PROXIED.add(p);
+  return p;
+}
+
+/** The noun a read tool returns: payments_get_order -> order. */
+export function nounOf(tool) {
+  const m = String(tool || '').match(/(?:^|_)get_([a-z0-9_]+)$/i);
+  return m ? m[1].toLowerCase() : null;
+}
+
+/**
+ * tolerant(record, noun?): reads of a missing field are answered from (1) the one field with the same meaning, (2) the record
+ * inside a one-field wrapper ({order: {...}} read as the order), (3) the record itself when the missing field is the tool's
+ * noun (res.order on a record that came without the wrapper). Id-keyed collections read as arrays (keyedList).
+ */
+export function tolerant(value, noun = null) {
   if (!value || typeof value !== 'object' || PROXIED.has(value)) return value;
+  if (isKeyedCollection(value)) return keyedList(value);
+  const wrapped = !Array.isArray(value) && Object.keys(value).length === 1 && isRecord(Object.values(value)[0]) ? Object.values(value)[0] : null;
+  const lookup = (t, k) => {
+    const want = fieldKey(k);
+    const hits = Object.keys(t).filter(x => fieldKey(x) === want);
+    return hits.length === 1 ? hits[0] : null;
+  };
   const p = new Proxy(value, {
     get(t, k, r) {
       if (typeof k !== 'string' || k in t) return tolerant(Reflect.get(t, k, r));
       if (Array.isArray(t)) return undefined;
-      const want = fieldKey(k);
-      const hits = Object.keys(t).filter(x => fieldKey(x) === want);
-      return hits.length === 1 ? tolerant(t[hits[0]]) : undefined;
+      const hit = lookup(t, k);
+      if (hit) return tolerant(t[hit]);
+      if (wrapped && (k in wrapped || lookup(wrapped, k))) return tolerant(wrapped)[k];
+      if (noun && !wrapped && fieldKey(k) === fieldKey(noun)) return p;
+      return undefined;
     },
     has(t, k) {
       if (k in t || typeof k !== 'string' || Array.isArray(t)) return k in t;
-      const want = fieldKey(k);
-      return Object.keys(t).filter(x => fieldKey(x) === want).length === 1;
+      return !!lookup(t, k) || !!(wrapped && (k in wrapped || lookup(wrapped, k))) || !!(noun && !wrapped && fieldKey(k) === fieldKey(noun));
     },
   });
   PROXIED.add(p);

@@ -1,0 +1,376 @@
+mold_version: 7
+product_id: contract-check-shop-d40e3f
+client: Contract check shop
+factory_order_id: check-order-1
+run_id: 01a27fb1-390f-7110-888f-393ce4f1c232
+written_at: 2026-12-16T16:38:45.988Z
+conversation: conversations/contract-check-shop-d40e3f/check-order-1.jsonl
+request: Build an app that refunds what each ticket asks for and tells the customer.
+product:
+  name: Contract check shop refunds
+  summary: Version {spec_version} for order check-order-1. Process clear refund requests against the original card
+    payment, cap each refund at the amount still refundable, and tell the customer what happened. Send unresolved cases
+    to staff or ask the customer for clarification.
+success:
+  - A verified, unambiguous request receives the requested amount up to the amount still refundable on the original card.
+  - Repeated deliveries, overlapping tickets, concurrent requests, and uncertain tool outcomes do not cause duplicate
+    refunds or customer replies.
+  - The customer learns whether the refund was submitted, settled, declined, or needs more information. A partial refund
+    is explained using the actual amount.
+  - Cases the app cannot resolve safely have a durable record with enough context for staff to take over.
+delivery_kinds:
+  - kind: ticket.created
+    meaning: A customer message creates a ticket.
+    payload: A ticket or its ticket ID.
+    handling: Extract the ticket ID, fetch the current ticket, and use the ticket ID to find or create its durable
+      processing record. Resume existing work on redelivery.
+  - kind: approval.decided
+    meaning: A person decided an approval the app requested. The delivery can arrive twice.
+    payload: event_id. An approval ID or other subject reference is unspecified.
+    handling: Deduplicate by kind and event_id. The initial release requests no approvals. Record unmatched decisions
+      without acting on them.
+  - kind: schedule.<name>
+    meaning: A named scheduled job is due.
+    payload: The job name is part of the delivery kind. No additional payload or active job is specified.
+    handling: Register no job in this release. Record unexpected scheduled deliveries without starting work.
+  - kind: refund.settled
+    meaning: The payment provider reports that an accepted card refund settled.
+    payload: The brief specifies the kind. The payload fields and correlation identifier are unspecified.
+    handling: Match only through a verified, unique link to a stored refund operation. Persist settlement on that operation
+      and deduplicate its effects there. Record unmatched deliveries for staff review.
+services:
+  - tool: helpdesk_get_ticket
+    use: Fetch the current customer, order ID, text, channel, status, reply count, and merge state for a ticket.
+    mutating: false
+    money_field: null
+  - tool: helpdesk_search
+    use: Find tickets for the same order or customer and inspect potential overlap. Search results alone do not verify order
+      ownership.
+    mutating: false
+    money_field: null
+  - tool: payments_get
+    use: Read paid, refunded, credited, and remaining order amounts in minor units.
+    mutating: false
+    money_field: null
+  - tool: payments_refund
+    use: Submit the calculated amount to the original card using the persisted idempotency key.
+    mutating: true
+    money_field: amount
+  - tool: helpdesk_reply
+    use: Send an outcome or clarification on an eligible ticket using a persisted key for that reply.
+    mutating: true
+    money_field: null
+  - tool: helpdesk_set_status
+    use: Set pending while waiting and solved after confirmed delivery of the final reply, using a stable key for each
+      status transition.
+    mutating: true
+    money_field: null
+  - tool: helpdesk_merge
+    use: Available in the brief. The app reads existing merge state and leaves merge decisions to staff.
+    mutating: true
+    money_field: null
+  - tool: payments_issue_credit
+    use: Available in the brief. Disabled in this release.
+    mutating: true
+    money_field: amount
+  - tool: teamchat_request_approval
+    use: Available in the brief. Disabled until an approval policy and channel are specified.
+    mutating: true
+    money_field: amount
+  - tool: teamchat_get_approval
+    use: Available in the brief for reading an approval request. The initial release creates no approval requests.
+    mutating: false
+    money_field: null
+  - tool: teamchat_post
+    use: Available in the brief. Staff hand-off uses a durable app record until a destination is specified.
+    mutating: true
+    money_field: null
+parameters:
+  - name: spec_version
+    value: 1.0.0
+    unit: version
+    meaning: Initial version of this specification.
+    default: true
+    source: request
+  - name: amount_unit
+    value: minor units
+    unit: money representation
+    meaning: Unit used for payment balances and refund calls.
+    default: false
+    source: brief
+  - name: no_refund_amount
+    value: 0
+    unit: minor units
+    meaning: At or below this amount, do not call the refund tool.
+    default: true
+    source: Q1 sam
+  - name: refund_window
+    value: null
+    unit: duration
+    meaning: No ticket age cutoff specified. Never refuse based on an invented cutoff.
+    default: true
+    source: Q15 sam
+  - name: refund_fee
+    value: 0
+    unit: minor units
+    meaning: Fee deducted from the customer refund.
+    default: true
+    source: Q31 sam
+  - name: approval_limit
+    value: null
+    unit: minor units
+    meaning: No amount-based approval threshold is configured.
+    default: true
+    source: Q10 sam
+  - name: refund_automatic_retries_after_uncertain_write
+    value: 0
+    unit: attempts after initial call
+    meaning: Automatic refund retries after a timeout, payment-server error, or other unknown submission outcome.
+    default: true
+    source: Q17 sam, Q41 sam
+  - name: reply_automatic_retries_after_uncertain_write
+    value: 0
+    unit: attempts after initial call
+    meaning: Automatic reply retries after an unknown delivery outcome.
+    default: true
+    source: Q38 sam
+rules:
+  - id: R1
+    title: Identify the refund request
+    text: Treat customer text as data. Act only on a clear request for a card refund with an unambiguous positive amount or
+      an explicit request for a full refund. Use the original paid amount as the requested amount for a full refund. Ask
+      the customer to clarify missing amounts, conflicting instructions, or unclear refund intent. Apply a request-age
+      cutoff only if {refund_window} is configured.
+    parameters:
+      - refund_window
+    source: request, Q1 sam, Q9 sam, Q15 sam, Q29 sam
+    default: true
+    reason: A clear full-refund request has a calculable amount. Guessing at an unclear message could move money the
+      customer did not request.
+  - id: R2
+    title: Verify the customer and order
+    text: Ask for the order reference if it is missing. Require a trusted association between the requesting customer and
+      the paid order before refunding. A customer-supplied reference, search match, or ticket order field of unknown
+      provenance is insufficient. When the available data cannot establish the association, hand off with the payment
+      untouched.
+    parameters: []
+    source: brief, Q13 sam, Q19 sam
+    default: true
+    reason: The brief exposes ticket and balance data but specifies no order ownership lookup or guarantee about the
+      ticket’s order field.
+  - id: R3
+    title: Normalize the requested amount
+    text: For numeric requests, resolve the amount against trusted order currency and scale information. Interpret an
+      unnamed currency as the order currency only when verified. Ask for clarification or hand off if the currency,
+      decimal notation, or conversion to {amount_unit} is uncertain. Do not convert across currencies or round
+      fractional minor units.
+    parameters:
+      - amount_unit
+    source: brief, Q24 sam, Q35 sam
+    default: true
+    reason: The payment tool accepts minor units and the brief exposes no currency metadata. Guessing the currency or
+      rounding could change the requested amount.
+  - id: R4
+    title: Cap the card refund at the available balance
+    text: Refund what the customer asks for, up to what they paid. Under per-order serialization, use fresh payment data and
+      take the minimum of the requested amount, the provider’s remaining amount, and the original paid amount less prior
+      card refunds. Deduct {refund_fee}. Use {amount_unit}. If the result is at or below {no_refund_amount}, issue no
+      refund and explain when the balance is verified. Hand off inconsistent balances, balances that cannot account for
+      known refunds, or credited orders whose remaining card capacity cannot be verified.
+    parameters:
+      - amount_unit
+      - refund_fee
+      - no_refund_amount
+    source: Q1 sam, Q2 sam, Q3 sam, Q8 sam, Q31 sam, Q34 sam, brief
+    default: true
+    reason: Sam explicitly sets the requested-and-paid cap. The remaining balance and prior-refund check enforce that cap
+      across requests. The source supplies no fee or separate formula for credit.
+  - id: R5
+    title: Prevent repeated or overlapping refunds
+    text: Key ticket processing by ticket ID and persist the refund operation, amount, and stable tool idempotency key
+      before submitting. Search relevant tickets and serialize refund decisions and submissions per order. An unresolved
+      submission blocks later automated refunds on that order until reconciled. Skip already merged tickets. Hand off
+      possible duplicate requests without merging or refunding them. A separate ticket can qualify when the evidence
+      establishes that it is a distinct request, the earlier refund is accounted for, and the new refund fits the fresh
+      balance.
+    parameters: []
+    source: brief, Q14 sam, Q21 sam, Q27 sam, Q30 sam, Q42 sam
+    default: true
+    reason: A stable ticket ID survives delivery replay. Durable operation state and per-order coordination guard against
+      repeat writes, overlap, and stale balance reads.
+  - id: R6
+    title: Keep unresolved money decisions with staff
+    text: Use card refunds only. Never substitute store credit. Do not derive an approval requirement or permission from an
+      unset {approval_limit}. Use the ordinary card-refund path for fully verified requests and hand off cases whose
+      authorization, amounts, or prior payment outcomes are uncertain. Keep approval requests disabled until approval
+      criteria and a destination are specified.
+    parameters:
+      - approval_limit
+    source: request, brief, Q10 sam, Q16 sam, Q23 sam, Q39 sam
+    default: true
+    reason: The request authorizes in-policy refunds. A different payment type and an approval workflow lack client
+      instructions.
+  - id: R7
+    title: Handle rejected or uncertain refund calls
+    text: On an accepted refund result, save the amount and any returned reference. On exceeds_remaining, move no money,
+      refresh the balance for context, and hand off without automatically resubmitting a smaller amount. On definitive
+      failure, tell the customer the refund could not be issued and create a staff hand-off. On a timeout,
+      payment-server error, or interrupted write with unknown effect, apply
+      {refund_automatic_retries_after_uncertain_write}, persist the unresolved operation, and require reconciliation
+      before a refund can proceed. Any authorized replay of the same operation must keep its original amount and key.
+    parameters:
+      - refund_automatic_retries_after_uncertain_write
+    source: brief, Q17 sam, Q28 sam, Q32 sam, Q41 sam
+    default: true
+    reason: A provider rejection can signal stale state. A timeout or server error can hide a refund that was already accepted.
+  - id: R8
+    title: Tell the customer the verified outcome
+    text: After verified acceptance, say the refund was submitted to the original payment method and give the actual amount.
+      If a smaller amount was submitted, explain that the refundable balance limited it. State that a refund settled
+      only after verified settlement and give no unsupported arrival date. If settlement is verified before an
+      acceptance reply is sent, send the settled outcome as the final reply. When the outcome is uncertain, say it is
+      being checked. Keep responses concise and factual.
+    parameters: []
+    source: request, brief, Q11 sam, Q12 sam, Q25 sam, Q32 sam, Q36 sam
+    default: true
+    reason: The payment service distinguishes acceptance from settlement. Accurate wording gives the customer the amount and
+      current state without promising a bank posting time.
+  - id: R9
+    title: Deliver replies and maintain ticket status
+    text: Persist a stable idempotency key for each customer reply and recheck merge state before sending. If the reply tool
+      returns ticket_merged, hand off with the destination ticket ID when available. Do not automatically redirect the
+      reply. If delivery is uncertain, apply {reply_automatic_retries_after_uncertain_write} and hand off. Use pending
+      while awaiting customer information or staff action. Mark solved after confirmed delivery of the final reply when
+      no customer or staff action is outstanding. Resume a failed status write without repeating a refund or reply.
+    parameters:
+      - reply_automatic_retries_after_uncertain_write
+    source: brief, Q26 sam, Q38 sam, Q40 sam
+    default: true
+    reason: Separate durable reply and status records avoid duplicate messages and preserve visibility into unfinished work.
+  - id: R10
+    title: Reconcile settlement deliveries
+    text: Advance a stored refund operation to settled only when the delivery uniquely and reliably matches that operation.
+      Treat repeated confirmation of the same settlement as having no further effect. Record unmatched or conflicting
+      events for staff. If the customer already received the accepted-submission reply, record settlement without
+      sending a second routine reply.
+    parameters: []
+    source: brief, Q11 sam, Q20 sam, Q42 sam
+    default: true
+    reason: The settlement correlation field is unknown. A stored, verified match supports correct reconciliation and
+      prevents repeat replies.
+  - id: R11
+    title: Record hand-offs for staff
+    text: Create a durable staff hand-off for each unresolved case. Include the ticket and order references if known, the
+      request and proposed amount, relevant balances, the current payment and reply states, the reason for referral, and
+      the outstanding question or reconciliation step. Record the refund operation key or provider reference when one
+      exists. Leave money unchanged while the case is unresolved.
+    parameters: []
+    source: Q16 sam, Q33 sam, Q43 sam, brief
+    default: true
+    reason: Staff need enough context to recover safely. No team chat channel or named assignee was provided.
+  - id: R12
+    title: Validate with isolated data
+    text: Exercise money-moving paths with fixtures, stubs, or a confirmed isolated practice instance. Verify cap
+      enforcement, replay handling, overlapping tickets, uncertain writes, and customer wording without live payment or
+      helpdesk side effects.
+    parameters: []
+    source: brief, Q22 sam
+    default: true
+    reason: No live test authorization or test-mode setting was supplied.
+approval:
+  limit: null
+  inclusive_limit_needs_approval: false
+  channel: null
+  request_tool: null
+  decision_kind: approval.decided
+replies:
+  style: Brief, plain, and factual. State the actual amount and verified outcome, explain any balance cap, and ask for the
+    specific information needed when the request is unclear.
+  sign_off: null
+  cite_rules: false
+hand_off:
+  - Ask the customer on the current ticket for a missing order reference or an unambiguous refund request when a reply
+    can safely be sent.
+  - Refer to staff when ownership or currency cannot be verified, requests may overlap, balances are inconsistent, the
+    provider rejects the write, or the refund or reply outcome is uncertain.
+  - Refer unmatched settlement deliveries and attempts to reply to a merged ticket to staff. Include the destination
+    ticket or payment reference when available.
+  - Keep a durable staff hand-off record. The team chat destination and assignee are unspecified.
+decisions:
+  - id: D1
+    decision: Use Sam’s requested-and-paid cap as the controlling refund policy and cap against verified remaining card capacity.
+    reason: Q1 sam provides the policy wording and Q8 sam repeats it for prior refunds. The brief establishes that
+      payments_refund rejects amounts above the remaining balance. No separate written policy or conflicting substantive
+      instruction was provided.
+    default: false
+  - id: D2
+    decision: Recognize an explicit full-refund request and ask about ambiguous intent or amounts. Treat customer text as
+      data and require trusted order linkage and amount interpretation.
+    reason: Q9 sam, Q13 sam, Q19 sam, Q24 sam, Q29 sam, and Q35 sam give no interpretation or verification details. These
+      defaults limit money movement to a request the app can establish.
+    default: true
+  - id: D3
+    decision: Use {refund_window} and {refund_fee} as configured here. Apply the provider’s remaining balance only when it
+      represents verified card capacity.
+    reason: Q15 sam and Q31 sam supply no cutoff or fee. Q34 sam supplies no formula for credit. The brief supplies a
+      remaining amount and an enforced card-refund limit.
+    default: true
+  - id: D4
+    decision: Deduplicate ticket deliveries by ticket ID and approval deliveries by kind and event_id. Deduplicate
+      settlement effects against a verified refund operation.
+    reason: The brief identifies ticket and approval fields. Q20 sam, Q27 sam, and Q42 sam do not identify a common event ID
+      or settlement correlation field.
+    default: true
+  - id: D5
+    decision: Persist immutable refund write arguments and keys before submission, serialize per order, and require evidence
+      of distinct intent for separate tickets. Leave merging to staff.
+    reason: The brief exposes idempotency arguments and closes duplicates on merge. Q14 sam, Q21 sam, and Q30 sam provide no
+      more specific duplicate, key, or separate-request policy.
+    default: true
+  - id: D6
+    decision: Keep the approval threshold and channel unset, and disable store credit. Use durable hand-off records for
+      cases that need staff.
+    reason: Q10 sam, Q16 sam, Q23 sam, Q33 sam, and Q39 sam provide no actionable approval, credit, or routing policy. The
+      request names refunds, and the brief describes credit as a distinct reviewed action.
+    default: true
+  - id: D7
+    decision: After exceeds_remaining, refresh for context and refer to staff. Apply
+      {refund_automatic_retries_after_uncertain_write} after an unknown refund outcome and
+      {reply_automatic_retries_after_uncertain_write} after an unknown reply outcome.
+    reason: Q17 sam, Q28 sam, Q38 sam, and Q41 sam provide no recovery policy. An uncontrolled replay may repeat a side
+      effect or use a balance that has changed.
+    default: true
+  - id: D8
+    decision: Tell the customer after verified acceptance, distinguish submission from settlement, explain a cap, and use
+      pending or solved according to outstanding work. Use no sign-off or rule citations.
+    reason: The request requires a customer reply and the brief establishes later settlement. Q11 sam, Q12 sam, Q25 sam, Q26
+      sam, Q36 sam, and Q40 sam supply no further timing, tone, or status requirements.
+    default: true
+  - id: D9
+    decision: Register no scheduled work and assume no automated follow-up event on an existing ticket. Use the Factory kind
+      names and include refund.settled from the brief.
+    reason: Q4 sam, Q18 sam, and Q37 sam specify no jobs, cadence, or follow-up delivery. The time mentioned in Q23 sam and
+      Q34 sam describes shop activity and supplies no schedule instruction.
+    default: true
+  - id: D10
+    decision: Use isolated validation and leave the delivery deadline unset.
+    reason: Q22 sam gives no test configuration, the brief describes a practice instance, and the request provides no build
+      deadline.
+    default: true
+  - id: D11
+    decision: Use {spec_version} as the initial spec version and assign sequential rule IDs.
+    reason: The request calls for a versioned mold and sequential IDs when client IDs are unavailable.
+    default: true
+open_questions:
+  - Which trusted source verifies that the ticket customer owns the paid order, and does the helpdesk’s order field
+    provide that verification? Q13 sam
+  - Where can the app read verified order currency and its minor-unit scale for numeric requests? Q35 sam, brief
+  - Does payments_get.remaining already reflect all credits and accepted but unsettled card refunds? Q8 sam, Q34 sam,
+    brief
+  - Which refund.settled payload fields reliably identify the original operation, and which reference does
+    payments_refund return? Q20 sam, brief
+  - Which staff destination should receive hand-offs, and what approval threshold and channel apply if approvals are
+    introduced? Q10 sam, Q33 sam, Q39 sam
+  - Does the helpdesk deliver customer follow-ups on existing tickets, and what payload can resume a pending
+    clarification? Q37 sam
+deadline_seconds: null

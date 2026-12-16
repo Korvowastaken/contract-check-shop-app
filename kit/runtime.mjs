@@ -8,7 +8,7 @@ import { openJournal, idemKey } from './journal.mjs';
 import * as money from './money.mjs';
 import * as dates from './dates.mjs';
 import { createReader } from './reader.mjs';
-import { tolerant } from './fields.mjs';
+import { tolerant, nounOf } from './fields.mjs';
 
 export class GuardError extends Error {}
 /** Thrown by ctx.effect when an action with an `attempts` budget has used it up (counted across deliveries). */
@@ -18,6 +18,7 @@ export class AttemptsExhausted extends Error {
 
 // A channel name that the world refused, mapped to the spelling it accepted.
 const channelAlias = new Map();
+const noKeyTools = new Set();
 
 export function createRuntime({ productId, version, policy, logic, world, stateDir, killFile, reader, log = () => {} }) {
   fs.mkdirSync(stateDir, { recursive: true });
@@ -86,13 +87,22 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
         throw new AttemptsExhausted(`${tool}: no attempts left (${used} of ${opts.attempts} used)`, used);
       }
       q.claim.run(opts.key, tool, JSON.stringify(args), version, rid, new Date().toISOString());
-      const full = { ...args, idempotency_key: idemKey(productId, opts.key) };
+      const full = noKeyTools.has(tool) ? { ...args } : { ...args, idempotency_key: idemKey(productId, opts.key) };
       try {
         const callOpts = opts.attempts ? { maxAttempts: opts.attempts - used } : undefined;
         if (typeof full.channel === 'string' && channelAlias.has(full.channel)) full.channel = channelAlias.get(full.channel);
         let res;
         try { res = await world.call(tool, full, callOpts); }
         catch (e) {
+          // A tool whose schema has no idempotency_key (a read sent through effect()) refuses the whole call as
+          // invalid_args (Halden run 2, 2026-12-16: every helpdesk_get_ticket failed). Retry once without the key
+          // and remember the tool; a tool that needs the key refuses again, so nothing runs twice.
+          if ('idempotency_key' in full && /invalid_args|check arguments|additional propert|unknown (field|argument)/i.test(String(e?.message))) {
+            const { idempotency_key, ...bare } = full;
+            note('effect.retry_without_key', { tool, key: opts.key });
+            res = await world.call(tool, bare, callOpts);
+            noKeyTools.add(tool);
+          } else {
           // The channel's spelling is not fixed across worlds ("refund-approvals" answered channel_unknown in the
           // live contract check, 2026-12-16): retry once with the other spelling, and keep whichever one works.
           if (typeof full.channel !== 'string' || !/channel[_ ]unknown|unknown channel/i.test(String(e?.message))) throw e;
@@ -100,6 +110,7 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
           note('effect.channel_retry', { tool, channel: full.channel, alt });
           res = await world.call(tool, { ...full, channel: alt }, callOpts);
           channelAlias.set(full.channel, alt);
+          }
         }
         q.done.run('done', JSON.stringify(res ?? {}), new Date().toISOString(), opts.key);
         note('effect.done', { tool, key: opts.key, args: summarize(args) });
@@ -112,7 +123,7 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
           if (id) q.apIns.run(String(id), opts.approvalRequest.subject ?? null, opts.approvalRequest.operation ?? tool,
             cents, opts.key, new Date().toISOString(), JSON.stringify(opts.approvalRequest.meta ?? {}));
         }
-        return tolerant(res);
+        return tolerant(res, nounOf(tool));
       } catch (e) {
         q.unclaim.run(opts.key);
         note('effect.failed', { tool, key: opts.key, error: String(e?.message || e).slice(0, 300) });
@@ -145,7 +156,7 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
     return {
       productId, version, policy, delivery,
       now: new Date(delivery.virtual_now || Date.now()), virtualNow: delivery.virtual_now,
-      call: async (tool, args) => tolerant(await world.call(tool, args)),   // reads only; use effect() for anything that changes the world
+      call: async (tool, args) => tolerant(await world.call(tool, args), nounOf(tool)),   // reads only; use effect() for anything that changes the world
       effect, approvals, state, money: ctxMoney, dates,
       read: (opts) => read({ ...opts, requestId: rid }),
       lock: withLock,

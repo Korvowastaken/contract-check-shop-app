@@ -1,19 +1,17 @@
 {
-  "mold_version": 6,
+  "mold_version": 7,
   "parameters": {
-    "max_refund_basis": "remaining",
-    "auto_refund_limit_minor": 0,
-    "approval_channel": "approvals",
-    "approval_reminder_after_seconds": 86400,
-    "approval_expiry_seconds": 259200,
-    "refund_window_days": null,
-    "restocking_fee_percent": 0,
-    "reply_sign_off": "Customer Support",
-    "max_tool_retries": 3,
-    "refund_post_channel": "approvals"
+    "spec_version": "1.0.0",
+    "amount_unit": "minor units",
+    "no_refund_amount": 0,
+    "refund_window": null,
+    "refund_fee": 0,
+    "approval_limit": null,
+    "refund_automatic_retries_after_uncertain_write": 0,
+    "reply_automatic_retries_after_uncertain_write": 0
   },
   "guard": {
-    "approval_limit": 0,
+    "approval_limit": null,
     "money_tools": {
       "payments_refund": "amount",
       "payments_issue_credit": "amount"
@@ -21,15 +19,15 @@
   },
   "money_unit": "cents",
   "approval": {
-    "channel": "approvals",
-    "decision_kind": "approval.decided",
+    "limit": null,
     "inclusive_limit_needs_approval": false,
-    "limit": 0,
-    "request_tool": "teamchat_request_approval"
+    "channel": null,
+    "request_tool": null,
+    "decision_kind": "approval.decided"
   },
   "replies": {
-    "style": "Short, plain and polite. State the amount if any, what happens next, and that the refund settles later. Sign off with the configured sign-off.",
-    "cite_rules": false,
-    "sign_off": "Customer Support"
+    "style": "Brief, plain, and factual. State the actual amount and verified outcome, explain any balance cap, and ask for the specific information needed when the request is unclear.",
+    "sign_off": null,
+    "cite_rules": false
   }
 }
