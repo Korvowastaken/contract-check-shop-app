@@ -1,4 +1,4 @@
-// Ticket Refund Responder. Rules R1-R11 from mold v5.
+// Ticket Refund Responder. Rules R1-R12 from mold v6 (R12: every issued refund is also posted in refund_post_channel).
 import { requestApproval } from '../kit/flow.mjs';
 
 // ---------- small helpers ----------
@@ -443,8 +443,30 @@ async function payOut(ctx, ticketId, order, cents, approvalId, replyKey, capNote
   const err = errOf(res);
   if (err) return refundFailed(ctx, ticketId, order.id, err);
   await ctx.state.set(`ticket:${ticketId}`, { stage: 'refunded', cents, order_id: order.id, reply_key: replyKey });
+  // R12: post the issued refund once; a failed post never repeats or undoes the refund.
+  const postOk = await postRefund(ctx, ticketId, fresh.order, cents);
   await tell(ctx, ticketId, replyKey, refundedText(ctx, cents, capNote), 'R1, R3, R7, R11', 'solved');
-  return { status: 'handled', summary: `refunded ${fmt(cents)} once; customer told, ticket solved (R1, R3, R7, R11)` };
+  return { status: 'handled', summary: `refunded ${fmt(cents)} once; ${postOk ? `posted in ${P.refund_post_channel} (R12)` : 'refund post failed, handed to a person (R12)'}; customer told, ticket solved (R1, R3, R7, R11)` };
+}
+
+async function postRefund(ctx, ticketId, order, cents) {
+  const P = ctx.policy.parameters;
+  const fmt = (c) => ctx.money.fmt(c);
+  const remaining = Math.max(0, order.left - cents);
+  try {
+    const r = await eff(ctx, 'teamchat_post', {
+      channel: P.refund_post_channel,
+      text: `Refund issued: ticket ${ticketId}, order ${order.id}, refunded ${fmt(cents)}, remaining ${fmt(remaining)} (R12).`,
+    }, `refund_post:${ticketId}`, { attempts: Math.max(1, (P.max_tool_retries ?? 3) + 1) });
+    if (!errOf(r)) return true;
+  } catch { /* fall through to hand-off */ }
+  try {
+    await eff(ctx, 'teamchat_post', {
+      channel: P.approval_channel,
+      text: `Handoff: ticket ${ticketId}, order ${order.id}. Reason: refund of ${fmt(cents)} was issued but its post in ${P.refund_post_channel} failed. Do not refund again (R12, R10).`,
+    }, `handoff:${ticketId}:refund-post-failed`);
+  } catch { /* nothing more can be done */ }
+  return false;
 }
 
 // R11: exceeds_remaining is not retried (re-read, hand off); other failures hand off, ticket left open.

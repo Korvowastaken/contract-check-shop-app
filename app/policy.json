@@ -1,5 +1,5 @@
 {
-  "mold_version": 5,
+  "mold_version": 6,
   "parameters": {
     "max_refund_basis": "remaining",
     "auto_refund_limit_minor": 0,
@@ -9,7 +9,8 @@
     "refund_window_days": null,
     "restocking_fee_percent": 0,
     "reply_sign_off": "Customer Support",
-    "max_tool_retries": 3
+    "max_tool_retries": 3,
+    "refund_post_channel": "approvals"
   },
   "guard": {
     "approval_limit": 0,
