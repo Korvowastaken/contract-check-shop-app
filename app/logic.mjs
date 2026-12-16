@@ -326,7 +326,7 @@ async function onTicket(ctx, ticketId, hintOrder, depth = 0) {
       subject,
       operation: 'payments_refund',
       amountCents: cents,
-      meta: { ticket_id: ticketId, order_id: order.id, cents, requested_at: nowIso(ctx) },
+      meta: { ticket_id: ticketId, order_id: order.id, cents, asked, requested_at: nowIso(ctx) },
     });
     await ctx.state.set(`ticket:${ticketId}`, { stage: 'awaiting', cents, order_id: order.id, approval_id: approvalId, at: nowIso(ctx) });
     const list = (await getState(ctx, 'pending_approvals')) || [];
@@ -338,14 +338,31 @@ async function onTicket(ctx, ticketId, hintOrder, depth = 0) {
   }
 
   // Below the limit: refund directly.
-  return payOut(ctx, ticketId, order, cents, null, 'refunded', capNote);
+  return payOut(ctx, ticketId, order, cents, null, 'refunded', capNote, asked);
 }
 
 const refundedText = (ctx, cents, capNote = '') =>
   `We have refunded ${ctx.money.fmt(cents)} to your original payment method.${capNote} ${cardNote}`;
 
 // Refund once (stable key), then reply and set solved. approvalId is passed for approved amounts.
-async function payOut(ctx, ticketId, order, cents, approvalId, replyKey, capNote = '') {
+async function logRefund(ctx, ticketId, order, cents, asked, how) {
+  const P = ctx.policy.parameters;
+  const fmt = (c) => ctx.money.fmt(c);
+  const askedNote = asked && asked > cents ? `, customer asked for ${fmt(asked)}` : '';
+  const text = `Refund issued: ticket ${ticketId}, order ${order.id}, ${fmt(cents)} refunded${askedNote}, ${how}, ${fmt(Math.max(0, order.left - cents))} still refundable (R14).`;
+  try {
+    await eff(ctx, 'teamchat_post', { channel: P.refund_log_channel, text }, `refund-log:${ticketId}`);
+  } catch {
+    try {
+      await ctx.effect('teamchat_post', {
+        channel: P.approval_channel,
+        text: `Please log refund: ticket ${ticketId}, order ${order.id} (post to ${P.refund_log_channel} failed).`,
+      }, { key: `refund-log-failed:${ticketId}` });
+    } catch { /* a failed log never blocks the refund */ }
+  }
+}
+
+async function payOut(ctx, ticketId, order, cents, approvalId, replyKey, capNote = '', asked = null) {
   const fmt = (c) => ctx.money.fmt(c);
   const extra = approvalId ? { approvalId } : {};
   let res;
@@ -361,6 +378,7 @@ async function payOut(ctx, ticketId, order, cents, approvalId, replyKey, capNote
   const err = errOf(res);
   if (err) return refundFailed(ctx, ticketId, order.id, err);
   await ctx.state.set(`ticket:${ticketId}`, { stage: 'refunded', cents, order_id: order.id, reply_key: replyKey });
+  await logRefund(ctx, ticketId, order, cents, asked, approvalId ? 'paid after approval' : 'paid directly');
   await tell(ctx, ticketId, replyKey, refundedText(ctx, cents, capNote), 'R1, R10, R11', 'solved');
   return { status: 'handled', summary: `refunded ${fmt(cents)} once; customer told, ticket solved (R1, R3, R11)` };
 }
@@ -425,7 +443,7 @@ async function onApproval(ctx, p) {
     const pay = Math.min(cents, r.order.left);
     if (pay <= 0) return handoffToPerson(ctx, ticketId, orderId, 'approved, but nothing is left to refund', 'R7, R6');
     const capNote = pay < cents ? ` Only ${fmt(pay)} of the approved ${fmt(cents)} could still be refunded.` : '';
-    return payOut(ctx, ticketId, r.order, pay, p.approval_id, 'decision', capNote);
+    return payOut(ctx, ticketId, r.order, pay, p.approval_id, 'decision', capNote, meta.asked ?? null);
   }
 
   // Rejected: no refund, tell the customer, hand off to a person (R4, R6).

@@ -1,5 +1,5 @@
 {
-  "mold_version": 2,
+  "mold_version": 3,
   "parameters": {
     "auto_refund_limit": 0,
     "approval_channel": "refund-approvals",
@@ -7,7 +7,8 @@
     "max_retries": 3,
     "retry_backoff_seconds": 30,
     "reply_sign_off": "The support team",
-    "reply_language": "customer's language, English if unclear"
+    "reply_language": "customer's language, English if unclear",
+    "refund_log_channel": "approvals"
   },
   "guard": {
     "approval_limit": 0,

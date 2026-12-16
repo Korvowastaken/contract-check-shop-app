@@ -172,3 +172,22 @@ test('R8: another open ticket with the same request is handed off; one approval,
   assert.equal(posts[0].args.channel, 'refund-approvals');
   assert.equal(of(s.world, 'helpdesk_merge').length, 0);
 });
+
+test('R14: direct refund is logged once in refund_log_channel; capped shows asked', async () => {
+  const s = setup({ paid: 200, refunded: 150, read: R({ amount: 100 }) });
+  await run(s, [tk('a'), tk('b')], withLimit(100000));
+  const posts = of(s.world, 'teamchat_post').filter((e) => e.args.channel === base.parameters.refund_log_channel);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].args.text, /T-1/);
+  assert.match(posts[0].args.text, /asked/);
+});
+
+test('R14: approval request is not logged; approved refund is logged once', async () => {
+  const s = setup({ read: R({ amount: 50 }) });
+  await run(s, [tk('a')], withLimit(10));
+  assert.equal(of(s.world, 'teamchat_post').length, 0);
+  const s2 = setup({ read: R({ amount: 50 }) });
+  await run(s2, [tk('a'), dec('d1', 'e1', 'approved', 5000), dec('d2', 'e2', 'approved', 5000)], withLimit(10));
+  const posts = of(s2.world, 'teamchat_post').filter((e) => e.args.channel === base.parameters.refund_log_channel);
+  assert.equal(posts.length, 1);
+});
