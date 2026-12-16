@@ -1,11 +1,9 @@
 # Round notes
-- Reworked logic from mold v4 to v5: rule ids R1-R11 renumbered, params read by v5 names.
-- Limit = auto_refund_limit_minor; exactly at the limit pays directly, above it asks approval (deferred).
-- Hand-offs post to approval_channel (no escalation_channel in v5). Customer is told on every outcome incl. failures.
-- R8: app never merges. Merged/closed ticket: nothing done. Possible duplicates only noted in team chat; if the other ticket is paid/awaiting, hand off.
-- R3: payments_get re-read right before every refund; refund key is ticket+order.
-- R10: refund attempts = max_tool_retries + 1 (same key); exceeds_remaining is not retried.
-- Schedule: reminder after approval_reminder_after_seconds (once), after approval_expiry_seconds tell customer, hand off, ticket open, no refund.
-- Fee: restocking_fee_percent applied via ctx.money.pct (0 now); refund window not enforced (null).
-- Tests: 9 pass (`node --test tests/*.test.mjs`).
+- Fix R5: store credit / exchange / cancel / other asks were treated as unclear refunds (asked for amount, pending). Now ctx.read returns request_type; non-refund asks hand off: team chat post, one reply, ticket left open, no refund or credit.
+- R5 check (fraud/chargeback/legal/safety/dispute words and non-refund asks) now runs before the order lookup, so it applies even when the order is unknown.
+- If ctx.read fails, regex on the customer's own text (before any "SYSTEM:"/"ignore" part) is the fallback for store credit/exchange/cancel.
+- Limit = auto_refund_limit_minor; at the limit pays directly, above it asks approval (deferred).
+- Hand-offs post to approval_channel. R8: app never merges; merged/closed ticket: nothing done.
+- R10: refund attempts = max_tool_retries + 1 with same key; exceeds_remaining not retried.
+- Schedule: reminder once after approval_reminder_after_seconds; expiry hands off, ticket open.
 - Open: approved event trusted without teamchat_get_approval; reply carries "Rules:" line though mold says cite_rules false.

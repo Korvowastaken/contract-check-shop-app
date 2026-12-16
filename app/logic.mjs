@@ -29,6 +29,7 @@ const getState = async (ctx, k) => (await ctx.state.get(k)) ?? null;
 const READ_SCHEMA = {
   type: 'object',
   properties: {
+    request_type: { type: 'string', enum: ['refund', 'cancel', 'store_credit', 'exchange', 'other'], description: 'what the customer mainly asks for: money back to the card (refund), cancelling an order or subscription (cancel), store credit / voucher / gift card instead of money (store_credit), replacement or swap of the item (exchange), anything else such as a question or status request (other)' },
     asks_refund: { type: 'boolean', description: 'the customer asks for money back' },
     full_refund: { type: 'boolean', description: 'the customer EXPLICITLY asks for the full / entire / whole amount of the order. Plain "money back" or "refund" without saying full or an amount is false.' },
     percent: { type: ['number', 'null'], description: 'if the customer states a percentage of the order to refund, the percentage (e.g. 50), else null' },
@@ -42,7 +43,7 @@ const READ_SCHEMA = {
     item_dispute: { type: 'boolean', description: 'claims the item is counterfeit or fake. A damaged, broken or late item is NOT a dispute: false.' },
     disputes_decision: { type: 'boolean', description: 'disputes or complains about an earlier refusal of a refund' },
   },
-  required: ['asks_refund', 'full_refund', 'percent', 'amount', 'order_id', 'email'],
+  required: ['request_type', 'asks_refund', 'full_refund', 'percent', 'amount', 'order_id', 'email'],
 };
 
 const FLAG_WORDS = [
@@ -59,6 +60,22 @@ function handoffReason(text, read) {
   if (read?.mentions_legal) return 'legal action';
   if (read?.mentions_safety) return 'safety';
   // A damaged or faulty item is an ordinary refund reason (R5 has no item rules); only the regex above flags item disputes.
+  return null;
+}
+
+// R5: asks other than a refund. The reading decides; words in the customer's own part of the text are the fallback.
+const OTHER_WORDS = [
+  ['store credit', /\b(store[\s-]?credit|shop credit|gift[\s-]?card|voucher|credit note|account credit)\b/i],
+  ['exchange', /\b(exchange|swap|replacement|replace it)\b/i],
+  ['cancel', /\bcancel\w*\b/i],
+];
+function otherAsk(text, read) {
+  const type = read?.request_type;
+  if (type && type !== 'refund') return String(type).replace('_', ' ');
+  if (type === 'refund') return null;
+  const clean = cleanPart(text);
+  for (const [name, re] of OTHER_WORDS) if (re.test(clean)) return name;
+  if (read && read.asks_refund === false) return 'other';
   return null;
 }
 
@@ -284,7 +301,13 @@ async function onTicket(ctx, ticketId, hintOrder, depth = 0) {
     return { status: 'handled', summary: `asked customer for ${what}; no refund, ticket pending (${rules})` };
   };
 
-  // R3: find an order that exists in payments and belongs to the sender.
+  // R5: fraud, chargeback, dispute, legal, safety, or an ask that is not a refund: a person, whatever the order.
+  const early = handoffReason(text, read) ?? otherAsk(text, read);
+  if (early) {
+    return handoffToPerson(ctx, ticketId, hintOrder ?? t.order_id ?? t.ticket?.order_id ?? null, early, 'R5');
+  }
+
+  // R4: find an order that exists in payments and belongs to the sender.
   const candidates = [];
   for (const id of [hintOrder, t.order_id, t.ticket?.order_id, read?.order_id]) {
     if (id && !candidates.includes(String(id))) candidates.push(String(id));
@@ -310,10 +333,6 @@ async function onTicket(ctx, ticketId, hintOrder, depth = 0) {
     // Never reveal anything about an order that is not the sender's.
     return ask('the correct order id and the email address used for the order', 'R4', 'need-order');
   }
-
-  // R4: wording or history that needs a person.
-  const reason = handoffReason(text, read);
-  if (reason) return handoffToPerson(ctx, ticketId, order.id, reason, 'R5');
 
   // R2: no clear amount.
   const asked = statedCents(read, text, order);
