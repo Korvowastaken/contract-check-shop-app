@@ -16,6 +16,9 @@ export class AttemptsExhausted extends Error {
   constructor(message, used) { super(message); this.name = 'AttemptsExhausted'; this.attemptsExhausted = true; this.used = used; this.transient = false; }
 }
 
+// A channel name that the world refused, mapped to the spelling it accepted.
+const channelAlias = new Map();
+
 export function createRuntime({ productId, version, policy, logic, world, stateDir, killFile, reader, log = () => {} }) {
   fs.mkdirSync(stateDir, { recursive: true });
   const { q } = openJournal(stateDir);
@@ -85,7 +88,19 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
       q.claim.run(opts.key, tool, JSON.stringify(args), version, rid, new Date().toISOString());
       const full = { ...args, idempotency_key: idemKey(productId, opts.key) };
       try {
-        const res = await world.call(tool, full, opts.attempts ? { maxAttempts: opts.attempts - used } : undefined);
+        const callOpts = opts.attempts ? { maxAttempts: opts.attempts - used } : undefined;
+        if (typeof full.channel === 'string' && channelAlias.has(full.channel)) full.channel = channelAlias.get(full.channel);
+        let res;
+        try { res = await world.call(tool, full, callOpts); }
+        catch (e) {
+          // The channel's spelling is not fixed across worlds ("refund-approvals" answered channel_unknown in the
+          // live contract check, 2026-12-16): retry once with the other spelling, and keep whichever one works.
+          if (typeof full.channel !== 'string' || !/channel[_ ]unknown|unknown channel/i.test(String(e?.message))) throw e;
+          const alt = full.channel.startsWith('#') ? full.channel.replace(/^#+/, '') : `#${full.channel}`;
+          note('effect.channel_retry', { tool, channel: full.channel, alt });
+          res = await world.call(tool, { ...full, channel: alt }, callOpts);
+          channelAlias.set(full.channel, alt);
+        }
         q.done.run('done', JSON.stringify(res ?? {}), new Date().toISOString(), opts.key);
         note('effect.done', { tool, key: opts.key, args: summarize(args) });
         if (opts.approvalRequest) {
