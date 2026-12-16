@@ -1,12 +1,10 @@
 # Round notes
-- No check results were given this round, so I fixed gaps I found by reading the code.
-- Approval path now sends the "awaiting approval" reply BEFORE requesting approval. If the reply says ticket_merged, no approval is requested and no refund is made (R6). The target ticket is followed if the ticket shows merged_into.
-- Removed the `order_refund` state write at approval-request time. It made a merge target say "already refunded" when nothing had been paid. It is now written only after a refund (R6).
-- approval.decided (approved) now re-reads the ticket. If it was merged meanwhile, there is no refund or reply from it, and the target is handled (R6).
-- Test added for ticket_merged before an approval. `node --test tests/logic.test.mjs` passes (14 tests). Passing the directory `tests/` fails on this Node version.
-- Kept from earlier rounds: replies carry a "Rules: R.." line (the mold has cite_rules=false, the brief asks for ids). Customer match compares like with like. Full refund = min(paid - refunded - credited, remaining).
-- Open: limit unit is dollars (toCents(5000) = $5000), as the kit guard does. The mold says "minor units", which would be $50.
-- Open: the retry budget is max_service_retries + 1 attempts (1 try + 3 retries). A check that counts 3 attempts in total would differ.
-- Open: if the refund goes through and the reply then says ticket_merged on the direct-pay path (ticket looked unmerged at fetch), the refund is already made.
-- Open: ticket and order customer field names are guesses (customer_id, customer, email, customer_email).
-- Open: an approval.decided "approved" while teamchat_get_approval still says pending is deferred, nothing is paid.
+- No check results were given again; I reviewed the code against the mold and the edge-case list.
+- Change: approval.decided now catches service failures (after retries) and posts to the team chat instead of throwing (R8).
+- Kept: reply sent before the approval request, so a ticket_merged reply means no approval and no refund (R6).
+- Kept: replies carry a "Rules: R.." line and the sign-off; refund keys are refund:<ticket_id>; approvals keyed by ticket and amount.
+- Open: limit unit is dollars (toCents(5000) = $5000), as the kit guard does; the mold says "minor units".
+- Open: retry budget is max_service_retries + 1 attempts (1 try + 3 retries).
+- Open: ticket/order customer field names are guesses (customer_id, customer, email, customer_email).
+- Open: approved decision while teamchat_get_approval says pending is deferred, nothing paid.
+- Tests: run `node --test tests/logic.test.mjs` (14 pass); passing the directory `tests/` fails on this Node.

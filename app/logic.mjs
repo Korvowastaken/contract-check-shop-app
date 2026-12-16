@@ -403,7 +403,12 @@ export async function handle(delivery, ctx) {
     });
   }
   if (kind === 'approval.decided' || kind === 'approval_decided') {
-    return onApproval(ctx, p);
+    try {
+      return await onApproval(ctx, p);
+    } catch (e) {
+      // R8: a failed read or write after retries goes to a person; nothing is guessed.
+      return handoff(ctx, String(p.subject ?? p.approval_id ?? 'approval'), `service failure while finishing approval ${p.approval_id} (${String(e?.message ?? e).slice(0, 80)})`);
+    }
   }
   if (kind === 'refund.settled') {
     if (p.order_id) await ctx.state.set(`settled:${p.order_id}`, { at: nowIso(ctx), amount: p.amount ?? null });
