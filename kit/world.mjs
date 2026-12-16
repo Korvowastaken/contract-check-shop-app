@@ -14,11 +14,36 @@ export function parseResult(tool, r) {
   if (r?.structuredContent !== undefined && r.structuredContent !== null) {
     const s = JSON.stringify(r.structuredContent);
     if (r.isError) throw new WorldError(tool, s, TRANSIENT.test(s));
-    return r.structuredContent;
+    return unwrap(tool, r.structuredContent);
   }
   const text = (r?.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n');
   if (r?.isError) throw new WorldError(tool, text, TRANSIENT.test(text));
-  try { return JSON.parse(text); } catch { return { text }; }
+  let v; try { v = JSON.parse(text); } catch { return { text }; }
+  return unwrap(tool, v);
+}
+
+/**
+ * Sim Hours wraps each answer: {ok, data: {status: "ok"|"error", replayed, response, tool}, error, grade}
+ * (live factory-contract-check, 2026-12-16). A failed call is an ordinary answer with data.status "error" and
+ * response.error such as "order_unknown". Return the response alone, and throw a failed call as an error, so
+ * the app never reads an error answer as a record. Answers without the wrapper pass through unchanged.
+ */
+export function unwrap(tool, v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v) || !('ok' in v) || !('data' in v || 'error' in v)) return v;
+  if (v.ok === false || (v.error && !v.data)) {
+    const m = typeof v.error === 'string' ? v.error : JSON.stringify(v.error ?? v);
+    throw new WorldError(tool, m, TRANSIENT.test(m));
+  }
+  const d = v.data;
+  if (!d || typeof d !== 'object' || !('response' in d) || !('status' in d)) return d ?? v;
+  if (d.status === 'error') {
+    const e = d.response?.error ?? d.response;
+    const m = typeof e === 'string' ? e : JSON.stringify(e);
+    throw new WorldError(tool, m, TRANSIENT.test(m));
+  }
+  const res = d.response;
+  if (d.replayed && res && typeof res === 'object' && !Array.isArray(res)) Object.defineProperty(res, '_replayed', { value: true, enumerable: false });
+  return res;
 }
 
 export function createWorld({ url, token, log = () => {}, maxWaitMs = 45000 }) {
