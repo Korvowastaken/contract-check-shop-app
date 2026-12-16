@@ -1,11 +1,12 @@
 # Round notes
-- No logic changes. Tests were stale: policy.json now has limit 0 and sign-off "The support team".
-- Tests now override the limit to 5000; a new test checks the default limit 0 sends every refund to approval.
-- `node --test tests/logic.test.mjs` passes (15 tests); module loads.
-- Kept: reply goes before the approval request, so ticket_merged means no approval and no refund (R6).
-- Replies carry a "Rules: R.." line and the sign-off. Refund keys: refund:<ticket_id>.
-- Open: limit is read as dollars (toCents), mold says "minor units".
-- Open: retry budget is max_retries + 1 attempts.
-- Open: customer field names on tickets/orders are guesses.
-- Open: approved event while teamchat_get_approval says pending is deferred, nothing paid.
-- Open: mold says cite_rules false, but the task asks for rule ids, so replies cite them.
+- Rewrote app/logic.mjs. Old code read stale parameter names (max_service_retries, approval_deadline_seconds); now max_retries, approval_timeout_seconds.
+- R1: a request above what is left is now capped (min of paid-refunded-credited and remaining), not refused. Reply says so. Approval asked for the capped amount.
+- R2: "money back" with no amount asks the customer. full_refund counts only if the text says full/entire/whole (code guard on the reader).
+- R5/R6: fraud, chargeback, legal, safety, item-dispute wording (regex plus reader flags) posts a handoff (ticket, order, reason), replies, sets pending. No approval, no refund.
+- R9: payments_get "order_unknown" (thrown or returned) means missing -> ask which order, pending. Customer/order mismatch -> handoff.
+- R11: refund.settled posts a note in the approval channel, no customer message. Rejected approval now also posts a handoff.
+- R8 duplicates: another ticket on the same order (helpdesk_search) already awaiting/refunded -> handoff this one.
+- Schedule: posts a reminder in the channel and tells the customer once past approval_timeout_seconds.
+- Open: limit read as dollars (toCents). Retry budget is max_retries + 1 attempts. Approved event is trusted without teamchat_get_approval.
+- Open: replies cite rule ids (task asks), though mold says cite_rules false. Customer field names are guesses.
+- Tests: tests/logic.test.mjs, 14 pass.
