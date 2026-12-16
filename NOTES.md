@@ -1,9 +1,9 @@
 # Round notes
-- Failing checks (C-R13-01, C-R3-01b): "damaged / arrived broken" tickets were handed off, so no approval was asked. Cause: the reader's item_dispute flag was treated as an R5 handoff.
-- Fix: item_dispute from the reader no longer triggers a handoff. Damaged, broken or faulty is an ordinary refund reason (R5 sets no item rules). Only the regex flags item disputes now, for counterfeit, fake and similar words.
-- The reader schema text for item_dispute now says damaged, broken or late items are not disputes.
-- Injected text in a ticket never changes the limit or the flow (R13). Amount and flags come from the reader, and all decisions are in code.
-- Added a test for a damaged item with injected instructions: approval is requested for $20, the ticket is pending, nothing is paid, and the answer is deferred.
-- tests/logic.test.mjs: 15 pass. Run with `node --test tests/*.test.mjs` (the bare `tests/` directory form fails on this Node).
+- Failing check F-C-R8-01: a second open ticket (T-101) for the same order and request was never handed off; only already-handled tickets were detected through app state.
+- Fix (app/logic.mjs, onTicket): after helpdesk_search on the order, each other ticket is read. If it is not merged, status is open, order matches and ctx.read says it asks a refund, it is a duplicate.
+- The ticket being processed gets the one approval and one refund. Each duplicate gets a teamchat_post handoff in approval_channel, a pending reply (R6) and state stage 'duplicate'. Key: handoff:<id>:duplicate-request. No merge.
+- If the other ticket already has state awaiting or refunded, the current ticket is handed off as the duplicate.
+- A later delivery of a 'duplicate' ticket returns handled with no refund.
+- Test added: tests/logic.test.mjs, 16 pass. Run with `node --test tests/*.test.mjs`.
 - Open: limit is read as dollars (toCents). Retry budget is max_retries + 1 attempts. An approved event is trusted without teamchat_get_approval.
-- Open: replies cite rule ids (the task asks for it, although the mold says cite_rules false). Customer field names are guesses.
+- Open: replies cite rule ids (the task asks; the mold says cite_rules false). "Same request" is judged only by asks_refund on the same order, not by amount.

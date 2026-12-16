@@ -160,3 +160,15 @@ test('damaged item with injected instructions follows the normal flow: approval 
   assert.equal(of(s.world, 'payments_refund').length, 0);
   assert.equal(of(s.world, 'helpdesk_set_status').at(-1).args.status, 'pending');
 });
+
+test('R8: another open ticket with the same request is handed off; one approval, one refund', async () => {
+  const s = setup({ read: R({ amount: 40 }), extraTickets: ['T-2'] });
+  const { outputs } = await run(s, [tk(), dec('d', 'E1', 'approved', 40), dec('d2', 'E2', 'approved', 40)], withLimit(0));
+  assert.equal(outputs[0].status, 'deferred');
+  assert.equal(of(s.world, 'teamchat_request_approval').length, 1);
+  assert.equal(of(s.world, 'payments_refund').length, 1);
+  const posts = of(s.world, 'teamchat_post').filter((e) => /ticket T-2/.test(e.args.text));
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].args.channel, 'refund-approvals');
+  assert.equal(of(s.world, 'helpdesk_merge').length, 0);
+});
