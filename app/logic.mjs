@@ -215,6 +215,11 @@ async function onTicket(ctx, ticketId, hintOrder, depth = 0, via = null) {
 
   // R3 / D7: at or above the limit needs approval.
   if (cents >= limitCents) {
+    // Tell the customer first: a ticket that takes no reply is merged (R6), so no approval is requested for it.
+    const sent = await reply(ctx, ticketId, 'awaiting',
+      `We received your request for a refund of ${fmt(cents)}. It needs approval by a colleague, so no refund has been made yet. We will update you once it is decided.`);
+    if (!sent) return mergedAway(ctx, ticketId, depth, order.id);
+    await setStatus(ctx, ticketId, 'pending', 'awaiting');
     const subject = `ticket:${ticketId}`;
     const { approvalId } = await requestApproval(ctx, {
       tool: 'teamchat_request_approval',
@@ -236,15 +241,22 @@ async function onTicket(ctx, ticketId, hintOrder, depth = 0, via = null) {
       list.push({ ticket_id: ticketId, cents, approval_id: approvalId, at: nowIso(ctx) });
       await ctx.state.set('pending_approvals', list);
     }
-    await ctx.state.set(`order_refund:${order.id}`, { ticket_id: ticketId, cents });
-    await tell(ctx, ticketId, 'awaiting',
-      `We received your request for a refund of ${fmt(cents)}. It needs approval by a colleague, so no refund has been made yet. We will update you once it is decided.`,
-      'pending');
     return { status: 'deferred', summary: `refund ${fmt(cents)} at/above limit ${fmt(limitCents)}; approval requested in ${P.approval_channel} (R3, D7, R5)` };
   }
 
   // Direct refund to the original card (R9).
   return payOut(ctx, ticketId, order, cents, null, 'refunded');
+}
+
+// A reply said ticket_merged: no refund from this ticket (R6); follow the merge target if the ticket now shows it.
+async function mergedAway(ctx, ticketId, depth, orderId) {
+  const t = unwrap(await ctx.call('helpdesk_get_ticket', { ticket_id: ticketId }));
+  const target = t?.merged_into ?? t?.ticket?.merged_into;
+  if (target && depth < 3) {
+    const r = await onTicket(ctx, String(target), orderId, depth + 1, ticketId);
+    return { status: r.status, summary: `ticket ${ticketId} is merged into ${target}: no refund or reply from it (R6); ${r.summary}` };
+  }
+  return { status: 'handled', summary: `ticket ${ticketId} is merged: no refund and no reply (R6)` };
 }
 
 const refundedText = (ctx, cents) =>
@@ -336,6 +348,12 @@ async function onApproval(ctx, p) {
     const r = await loadOrder(ctx, meta.order_id);
     if (r.missing) return handoff(ctx, ticketId, 'approved refund but order could not be read');
     await dropPending();
+    const tk = unwrap(await ctx.call('helpdesk_get_ticket', { ticket_id: ticketId }));
+    const target = tk?.merged_into ?? tk?.ticket?.merged_into;
+    if (target) {
+      const m = await onTicket(ctx, String(target), meta.order_id ?? null, 1, ticketId);
+      return { status: m.status, summary: `ticket ${ticketId} was merged into ${target}: no refund or reply from it (R6); ${m.summary}` };
+    }
     if (cents > r.order.remaining) return exceeds(ctx, ticketId, cents, r.order.remaining);
     return payOut(ctx, ticketId, r.order, cents, p.approval_id, 'decision');
   }

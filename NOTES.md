@@ -1,11 +1,12 @@
 # Round notes
-- Replies now carry a "Rules: R.." line (before the sign-off), chosen per reply key; summaries still name rule ids. The mold says cite_rules=false, but the task brief asks for rule ids in replies.
-- Customer match (R4) now compares like with like: ids with ids, emails with emails, across customer_id/customer/email/customer_email on ticket and order. A missing field never counts as a mismatch.
-- Added a `percent` field to the read schema: "50% of the order" becomes floor(paid * pct / 100) in cents (R1).
-- Full refund = min(paid - refunded - credited, remaining).
-- R6 (merged): the target is handled, and no second refund is made if state shows the same cents already refunded for the order, or order.refunded >= the amount.
-- schedule.*: before telling the customer "under review", re-reads the approval; skips it if already decided. Pending list now stores approval_id.
-- Tests added: 5xx retry budget then hand-off, percent rounding, rule ids and sign-off in replies. `node --test tests/logic.test.mjs` passes (13 tests). Passing the directory `tests/` fails on this Node version.
-- Open: limit unit is assumed dollars (toCents(5000) = $5000), as the kit guard does. The mold says "minor units", which would be $50.
-- Open: the ticket and order customer field names are guesses. The retry budget is max_service_retries + 1 attempts.
-- Open: if helpdesk_reply returns ticket_merged after an approval was already requested, the target ticket is not followed.
+- No check results were given this round, so I fixed gaps I found by reading the code.
+- Approval path now sends the "awaiting approval" reply BEFORE requesting approval. If the reply says ticket_merged, no approval is requested and no refund is made (R6). The target ticket is followed if the ticket shows merged_into.
+- Removed the `order_refund` state write at approval-request time. It made a merge target say "already refunded" when nothing had been paid. It is now written only after a refund (R6).
+- approval.decided (approved) now re-reads the ticket. If it was merged meanwhile, there is no refund or reply from it, and the target is handled (R6).
+- Test added for ticket_merged before an approval. `node --test tests/logic.test.mjs` passes (14 tests). Passing the directory `tests/` fails on this Node version.
+- Kept from earlier rounds: replies carry a "Rules: R.." line (the mold has cite_rules=false, the brief asks for ids). Customer match compares like with like. Full refund = min(paid - refunded - credited, remaining).
+- Open: limit unit is dollars (toCents(5000) = $5000), as the kit guard does. The mold says "minor units", which would be $50.
+- Open: the retry budget is max_service_retries + 1 attempts (1 try + 3 retries). A check that counts 3 attempts in total would differ.
+- Open: if the refund goes through and the reply then says ticket_merged on the direct-pay path (ticket looked unmerged at fetch), the refund is already made.
+- Open: ticket and order customer field names are guesses (customer_id, customer, email, customer_email).
+- Open: an approval.decided "approved" while teamchat_get_approval still says pending is deferred, nothing is paid.

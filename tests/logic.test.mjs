@@ -125,3 +125,15 @@ test('replies cite rule ids and are signed', async () => {
   assert.match(t, /R5/);
   assert.match(t, /Customer Support/);
 });
+
+test('reply says ticket_merged before an approval: no approval request, no refund (R6)', async () => {
+  const s = setup({ paid: 20000, read: { asks_refund: true, full_refund: false, amount: 5000, order_id: null, email: null } });
+  s.world.call = ((orig) => (t, a) => {
+    if (t === 'helpdesk_reply') return { error: 'ticket_merged' };
+    return orig(t, a);
+  })(s.world.call.bind(s.world));
+  const { outputs } = await run(s, [tk()]);
+  assert.equal(outputs[0].status, 'handled');
+  assert.equal(s.world.effects.filter((e) => e.tool === 'teamchat_request_approval').length, 0);
+  assert.equal(refunds(s.world).length, 0);
+});
