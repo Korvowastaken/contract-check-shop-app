@@ -1,6 +1,12 @@
-- Wrote app/logic.mjs: ticket.created, approval.decided, schedule.*, refund.settled, unknown->rejected.
-- Refund keys: refund:<ticket>; approval key approval:<ticket>:<cents>; replies/status keyed per ticket.
-- Approval at/above limit (R3/D7) via kit/flow.mjs requestApproval; decisions deduped by ctx.approvals.decide.
-- Pending approvals tracked in ctx.state for the schedule re-check.
-- Result field names of payments_get/get_ticket were guessed defensively; not verified against the world.
-- Tests are minimal (no fakeWorld scenario tests yet). Customer-match check depends on guessed field names.
+# Round notes
+- Rewrote app/logic.mjs: all kinds (ticket.created, approval.decided, schedule.*, refund.settled), unknown -> rejected.
+- World app errors (order_unknown, exceeds_remaining, ticket_merged) come back as results, not throws: now checked via errOf.
+- Read failures (payments_get/ticket 503) now hand off to a person (teamchat_post, ticket left open), not "ask customer".
+- Approval limit = ctx.money.toCents(auto_refund_limit) (matches kit guard; world unit is dollars); amount >= limit asks approval.
+- Retry budget = max_service_retries + 1 attempts (first try + N retries), same key; then hand off (R8).
+- Per-ticket state (ticket:<id>) stops a re-sent ticket from re-paying or re-replying; replies keyed per ticket+outcome.
+- Duplicate approval.decided: first decision wins; repeats after the work is done are ignored; status re-read via teamchat_get_approval.
+- Merged ticket: no reply, handle target; order_refund:<order> state blocks a 2nd refund of same cents (R6).
+- Order lookup: payload hint, ticket order, text order, then email via helpdesk_search (only if exactly one order).
+- Open: field names of payments_get/get_ticket (customer_id/email) are guesses; limit unit (dollars vs "minor units") is assumed dollars.
+- Open: replies do not cite rule ids (mold replies.cite_rules=false); summaries do.
