@@ -39,7 +39,7 @@ const READ_SCHEMA = {
     mentions_chargeback: { type: 'boolean', description: 'mentions a chargeback or disputing the charge with the bank/card company' },
     mentions_legal: { type: 'boolean', description: 'mentions lawyers, legal action, suing or court' },
     mentions_safety: { type: 'boolean', description: 'mentions a safety problem, injury or danger' },
-    item_dispute: { type: 'boolean', description: 'argues about a specific item (quality, authenticity, not as described) rather than just asking for money back' },
+    item_dispute: { type: 'boolean', description: 'claims the item is counterfeit or fake. A damaged, broken or late item is NOT a dispute: false.' },
     disputes_decision: { type: 'boolean', description: 'disputes or complains about an earlier refusal of a refund' },
   },
   required: ['asks_refund', 'full_refund', 'percent', 'amount', 'order_id', 'email'],
@@ -50,6 +50,7 @@ const FLAG_WORDS = [
   ['chargeback', /\b(charge\s?-?backs?|dispute (the|this) charge)\b/i],
   ['legal action', /\b(lawyers?|attorneys?|legal|lawsuit|sue|suing|court|solicitor)\b/i],
   ['safety', /\b(safety|unsafe|dangerous|injur\w*|hazard\w*|poison\w*)\b/i],
+  ['item dispute', /\b(counterfeit|fake|knock-?off|not authentic|inauthentic|not genuine)\b/i],
 ];
 function handoffReason(text, read) {
   for (const [name, re] of FLAG_WORDS) if (re.test(text)) return name;
@@ -57,7 +58,7 @@ function handoffReason(text, read) {
   if (read?.mentions_chargeback) return 'chargeback';
   if (read?.mentions_legal) return 'legal action';
   if (read?.mentions_safety) return 'safety';
-  if (read?.item_dispute) return 'item dispute';
+  // A damaged or faulty item is an ordinary refund reason (R5 has no item rules); only the regex above flags item disputes.
   return null;
 }
 
