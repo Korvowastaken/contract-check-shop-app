@@ -1,10 +1,12 @@
-# Round notes (mold v6, change order check-change-1)
-- Added R12: after payments_refund succeeds, one teamchat_post to refund_post_channel (approvals) with ticket id, order id, refunded and remaining amount. No customer text (D11).
-- Key refund_post:<ticket>, budget max_tool_retries+1 attempts; if it still fails, the refund is not repeated and a hand-off goes to approval_channel. The customer reply and solved status still follow.
-- Only refunds issued after this version are posted (D12). Refunds from before are not backfilled.
-- Re-sent tickets already refunded do not re-post; a failed post is handed to a person rather than retried later (D10).
-- Tests: tests/refund-post.test.mjs (4 tests, R12 boundaries and failure); the 10 earlier tests still pass (14 total).
-- Open: approval.decided is trusted without teamchat_get_approval.
-- Open: the reply carries a "Rules:" line although the mold says cite_rules false.
-- Open: refund_post_channel "approvals" is the placeholder from the request; Sam to confirm.
-- Open: refund_window_days still null and not enforced; approval limit still 0 (every refund needs approval).
+# Round notes (mold v7, order check-order-1)
+- Rewrote app/logic.mjs for mold v7 (card refunds only, no approvals, no store credit, no team-chat posts).
+- R1/R3: refund amount from text (code first, ctx.read tie-break); "full refund" = paid amount; other currency -> staff.
+- R2: order must positively match the ticket customer (id or email) via payments_get; else staff, payment untouched.
+- R4: min(requested, remaining, paid - refunded) - refund_fee; <= no_refund_amount -> no refund, customer told.
+- R5/R7: op persisted before payments_refund (key refund:<ticket>); per-order lock; unresolved op blocks the order.
+- Uncertain refund: attempts = 1 + retries param (0), then unresolved + staff record. exceeds_remaining -> staff.
+- R10: refund.settled matched by reference/key or order+amount; unmatched recorded; no second reply.
+- R11: hand-offs are durable state records (handoff:*), no destination. Replies carry no rule line (cite_rules false).
+- approval.decided and schedule.* only recorded (handled). Tests: tests/logic.test.mjs (6).
+- Open: refund_fee/no_refund_amount read as cents; refund_window format unknown (number = days since ticket created).
+- Open: settlement payload fields and order-owner field names are guesses.

@@ -6,6 +6,7 @@ Each tool was called once on the PRACTICE copy with placeholder arguments. "Resu
 One helpdesk ticket: customer, order id, channel, text and status, its reply count and the ticket it was merged into (if any).
 Arguments: ticket_id: string
 Error seen: `helpdesk_get_ticket: ticket_unknown`
+Result shape: NOT SEEN (the practice copy had no record). The live world may wrap the record in its noun (`{order: {...}}`) and key collections by id (`{L1: {line_id: "L1", ...}}`) instead of a list. Read it only through `ctx.world.call`, which accepts both: wrapped or not, lists or id-keyed objects read as arrays.
 
 ## helpdesk_merge (changes something)
 Merge a duplicate ticket into another; the duplicate is closed and takes no more replies.
@@ -28,6 +29,7 @@ Arguments: ticket_id: string, status: one of "open" | "pending" | "solved" | "cl
 Paid, refunded, credited and remaining amounts of an order, in minor units.
 Arguments: order_id: string
 Error seen: `payments_get: order_unknown`
+Result shape: NOT SEEN (the practice copy had no record). The live world may wrap the record in its noun (`{order: {...}}`) and key collections by id (`{L1: {line_id: "L1", ...}}`) instead of a list. Read it only through `ctx.world.call`, which accepts both: wrapped or not, lists or id-keyed objects read as arrays.
 
 ## payments_issue_credit (changes something)
 Give store credit against an order (never cash; needs review).
@@ -41,6 +43,7 @@ Arguments: order_id: string, amount: integer, reason: string
 One approval request and its status (pending, approved, rejected).
 Arguments: approval_id: string
 Error seen: `teamchat_get_approval: approval_unknown`
+Result shape: NOT SEEN (the practice copy had no record). The live world may wrap the record in its noun (`{order: {...}}`) and key collections by id (`{L1: {line_id: "L1", ...}}`) instead of a list. Read it only through `ctx.world.call`, which accepts both: wrapped or not, lists or id-keyed objects read as arrays.
 
 ## teamchat_post (changes something)
 Post a message to a team chat channel.
