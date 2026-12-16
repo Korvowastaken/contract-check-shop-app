@@ -1,10 +1,11 @@
 # Round notes
-- Change (mold v3, R14): every issued refund (direct R3 or after approval R4) is posted once via teamchat_post in refund_log_channel (key refund-log:<ticket>).
-- Post has ticket, order, refunded amount, asked amount if capped, direct/approval, remaining. No customer text.
-- Failed post (after max_retries+1 attempts) -> note in approval_channel; never blocks refund, reply or status.
-- No post for approval requests, rejections, handoffs. No back-fill.
-- Approval meta now stores `asked` so the approved path can show the cap.
-- Tests: 18 pass (`node --test tests/*.test.mjs`); 2 new for R14.
-- Open: no real backoff wait between retries (kit retries). Limit read as dollars (toCents).
-- Open: replies cite rule ids (task asks; mold says cite_rules false). Approved event trusted without teamchat_get_approval.
-- Open: same request judged only by asks_refund on same order, not by amount.
+- Rewrote logic for mold v4 (rule ids R1-R12 renumbered; R14 refund log removed as v4 has none).
+- Limit read from approval_limit in cents (inclusive flag honoured); retries from refund_retry_max_attempts on payments_refund only.
+- R3 wrong/missing order or other customer's order: ask for order id + email, pending, nothing revealed.
+- R4: flags in text or >= repeat_refund_threshold earlier refunds (counted from this app's own state) -> escalation_channel, ticket open.
+- R9: same order, same stated amount -> merge (no reply on merged one); unclear -> person.
+- R11: exhausted retries / exceeds_remaining -> person + customer told "being looked at", ticket open.
+- Rejected approval: customer told, ticket solved, no post. Reminder posts once per ticket; refund.settled only recorded.
+- Tests: 6 pass (`node --test tests/*.test.mjs`).
+- Open: repeat-refund count only knows refunds this app made. Replies cite rule ids (task asks; mold cite_rules false).
+- Open: approved event trusted without teamchat_get_approval; duplicate "same" judged by equal amount.
