@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import { handle } from '../app/logic.mjs';
 import { fakeWorld, runApp } from '../kit/testing.mjs';
 
-const policy = JSON.parse(fs.readFileSync(new URL('../app/policy.json', import.meta.url)));
+const base = JSON.parse(fs.readFileSync(new URL('../app/policy.json', import.meta.url)));
+// Tests use a limit of 5000; the shipped default (0) is checked in its own test.
+const policy = { ...base, parameters: { ...base.parameters, auto_refund_limit: 5000 }, guard: { ...base.guard, approval_limit: 5000 } };
 
 function setup({ paid = 200, refunded = 0, text = 'refund', read, order = 'O-1', merged = null } = {}) {
   const world = fakeWorld({
@@ -123,7 +125,7 @@ test('replies cite rule ids and are signed', async () => {
   await run(s, [tk()]);
   const t = replies(s.world)[0].args.text;
   assert.match(t, /R5/);
-  assert.match(t, /Customer Support/);
+  assert.match(t, /The support team/);
 });
 
 test('reply says ticket_merged before an approval: no approval request, no refund (R6)', async () => {
@@ -135,5 +137,12 @@ test('reply says ticket_merged before an approval: no approval request, no refun
   const { outputs } = await run(s, [tk()]);
   assert.equal(outputs[0].status, 'handled');
   assert.equal(s.world.effects.filter((e) => e.tool === 'teamchat_request_approval').length, 0);
+  assert.equal(refunds(s.world).length, 0);
+});
+
+test('default limit 0 sends every refund to approval', async () => {
+  const s = setup({ read: { asks_refund: true, full_refund: false, amount: 1, order_id: null, email: null } });
+  const { outputs } = await runApp({ policy: base, logic: { handle }, world: s.world, reader: s.reader, deliveries: [tk()] });
+  assert.equal(outputs[0].status, 'deferred');
   assert.equal(refunds(s.world).length, 0);
 });

@@ -1,11 +1,11 @@
 # Round notes
-- No check results were given again. I re-read app/logic.mjs against the mold and the edge-case list and changed no logic this round.
-- Checked: the module loads, and `node --test tests/logic.test.mjs` passes (14 tests).
-- Kept: reply goes out before the approval request, so a ticket_merged reply means no approval and no refund (R6).
-- Kept: replies carry a "Rules: R.." line and the sign-off. Refund keys are refund:<ticket_id>. Approval keys use ticket and amount.
-- Open: the limit is read as dollars (toCents(5000) = $5000), as the kit guard does. The mold says "minor units".
-- Open: retry budget is max_service_retries + 1 attempts (1 try + 3 retries).
-- Open: the customer field names on tickets and orders are guesses (customer_id, customer, email, customer_email).
-- Open: an approved event while teamchat_get_approval still says pending is deferred, and nothing is paid.
-- Open: the mold says replies.cite_rules is false, but the task asks replies to name rule ids, so they do.
-- Tests: pass the file, not the `tests/` directory, to `node --test`.
+- No logic changes. Tests were stale: policy.json now has limit 0 and sign-off "The support team".
+- Tests now override the limit to 5000; a new test checks the default limit 0 sends every refund to approval.
+- `node --test tests/logic.test.mjs` passes (15 tests); module loads.
+- Kept: reply goes before the approval request, so ticket_merged means no approval and no refund (R6).
+- Replies carry a "Rules: R.." line and the sign-off. Refund keys: refund:<ticket_id>.
+- Open: limit is read as dollars (toCents), mold says "minor units".
+- Open: retry budget is max_retries + 1 attempts.
+- Open: customer field names on tickets/orders are guesses.
+- Open: approved event while teamchat_get_approval says pending is deferred, nothing paid.
+- Open: mold says cite_rules false, but the task asks for rule ids, so replies cite them.
