@@ -1,15 +1,15 @@
 {
-  "mold_version": 4,
+  "mold_version": 5,
   "parameters": {
-    "refund_cap_basis": "remaining_amount",
-    "approval_limit": 0,
-    "approval_limit_inclusive_needs_approval": true,
+    "max_refund_basis": "remaining",
+    "auto_refund_limit_minor": 0,
     "approval_channel": "approvals",
+    "approval_reminder_after_seconds": 86400,
+    "approval_expiry_seconds": 259200,
     "refund_window_days": null,
-    "repeat_refund_threshold": 2,
-    "approval_wait_deadline_seconds": 86400,
-    "refund_retry_max_attempts": 3,
-    "escalation_channel": "approvals"
+    "restocking_fee_percent": 0,
+    "reply_sign_off": "Customer Support",
+    "max_tool_retries": 3
   },
   "guard": {
     "approval_limit": 0,
@@ -22,13 +22,13 @@
   "approval": {
     "channel": "approvals",
     "decision_kind": "approval.decided",
-    "inclusive_limit_needs_approval": true,
+    "inclusive_limit_needs_approval": false,
     "limit": 0,
     "request_tool": "teamchat_request_approval"
   },
   "replies": {
-    "style": "Short, polite, plain text. Name the amount and that it returns to the original card later, or say what is needed next. No promise of a date.",
+    "style": "Short, plain and polite. State the amount if any, what happens next, and that the refund settles later. Sign off with the configured sign-off.",
     "cite_rules": false,
-    "sign_off": null
+    "sign_off": "Customer Support"
   }
 }
