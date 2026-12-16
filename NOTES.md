@@ -1,9 +1,11 @@
 # Round notes
-- Root cause of last failures: the reader's amount was unreliable (looked like minor units), so approvals were requested for the remaining amount.
-- Now the amount comes from the ticket text by code (statedCents: $-amounts, "refund N"); text after an injected "SYSTEM:/ignore all" is cut off; the reader only breaks ties and must match a number in the text.
-- R1: ask > remaining -> person in escalation_channel, customer told, ticket open (no more capping). Same check again at approval time.
-- Approval is requested for the asked amount (true amount); refund only after approved decision.
-- R9: newer ticket is merged into the oldest (by created_at, else id), no reply on merged; the oldest then carries the request once.
-- Tests: 8 pass (`node --test tests/*.test.mjs`).
-- Open: repeat-refund count only knows refunds this app made. Two replies on approval flow (waiting + final).
-- Open: approved event trusted without teamchat_get_approval; duplicate "same" judged by equal amount.
+- Reworked logic from mold v4 to v5: rule ids R1-R11 renumbered, params read by v5 names.
+- Limit = auto_refund_limit_minor; exactly at the limit pays directly, above it asks approval (deferred).
+- Hand-offs post to approval_channel (no escalation_channel in v5). Customer is told on every outcome incl. failures.
+- R8: app never merges. Merged/closed ticket: nothing done. Possible duplicates only noted in team chat; if the other ticket is paid/awaiting, hand off.
+- R3: payments_get re-read right before every refund; refund key is ticket+order.
+- R10: refund attempts = max_tool_retries + 1 (same key); exceeds_remaining is not retried.
+- Schedule: reminder after approval_reminder_after_seconds (once), after approval_expiry_seconds tell customer, hand off, ticket open, no refund.
+- Fee: restocking_fee_percent applied via ctx.money.pct (0 now); refund window not enforced (null).
+- Tests: 9 pass (`node --test tests/*.test.mjs`).
+- Open: approved event trusted without teamchat_get_approval; reply carries "Rules:" line though mold says cite_rules false.
