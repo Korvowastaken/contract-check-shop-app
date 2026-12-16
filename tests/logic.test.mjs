@@ -96,3 +96,32 @@ test('unknown order asks the customer, no refund', async () => {
   assert.equal(refunds(s.world).length, 0);
   assert.equal(replies(s.world).length, 1);
 });
+
+test('refund failing with a 5xx stops after the retry budget and hands to a person', async () => {
+  const s = setup({ paid: 200, read: { asks_refund: true, full_refund: false, percent: null, amount: 20, order_id: null, email: null } });
+  let tries = 0;
+  const orig = s.world.call;
+  s.world.call = async (t, a) => {
+    if (t === 'payments_refund') { tries++; throw Object.assign(new Error('503'), { transient: true, status: 503 }); }
+    return orig(t, a);
+  };
+  const { outputs } = await run(s, [tk()]);
+  assert.ok(tries <= 4, `tries=${tries}`);
+  assert.equal(outputs[0].status, 'handled');
+  assert.equal(replies(s.world).length, 0);
+  assert.ok(s.world.effects.some((e) => e.tool === 'teamchat_post'));
+});
+
+test('percent of the order is rounded down in cents', async () => {
+  const s = setup({ paid: 33.33, read: { asks_refund: true, full_refund: false, percent: 50, amount: null, order_id: null, email: null } });
+  await run(s, [tk()]);
+  assert.equal(refunds(s.world)[0].args.amount, 16.66);
+});
+
+test('replies cite rule ids and are signed', async () => {
+  const s = setup({ read: { asks_refund: true, full_refund: false, percent: null, amount: 20, order_id: null, email: null } });
+  await run(s, [tk()]);
+  const t = replies(s.world)[0].args.text;
+  assert.match(t, /R5/);
+  assert.match(t, /Customer Support/);
+});

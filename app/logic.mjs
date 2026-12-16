@@ -29,11 +29,12 @@ const READ_SCHEMA = {
   properties: {
     asks_refund: { type: 'boolean', description: 'the customer asks for money back' },
     full_refund: { type: 'boolean', description: 'the customer asks for a full / complete refund' },
+    percent: { type: ['number', 'null'], description: 'if the customer asks for a percentage of the order, the percentage (e.g. 50), else null' },
     amount: { type: ['number', 'null'], description: 'the single refund amount asked for, in currency units, or null if none or unclear' },
     order_id: { type: ['string', 'null'], description: 'order number written in the message, or null' },
     email: { type: ['string', 'null'], description: 'customer email written in the message, or null' },
   },
-  required: ['asks_refund', 'full_refund', 'amount', 'order_id', 'email'],
+  required: ['asks_refund', 'full_refund', 'percent', 'amount', 'order_id', 'email'],
 };
 
 // Every side effect: stable key; the attempt budget is the first try plus max_service_retries retries (R8).
@@ -52,8 +53,12 @@ async function handoff(ctx, ticketId, what) {
 }
 
 // R5/R6: one reply per outcome, signed off. Returns false when the ticket is merged (no reply).
+const REPLY_RULES = {
+  'need-info': 'R4, R5', 'nothing-left': 'R1, R2, R5', already: 'R6, R5', awaiting: 'R3, R5',
+  exceeds: 'R2, R5', refunded: 'R1, R5, R9', decision: 'R3, R5, R9', 'under-review': 'R3, R5',
+};
 async function reply(ctx, ticketId, key, body) {
-  const text = `${body}\n\n${ctx.policy.parameters.reply_sign_off}`;
+  const text = `${body}\n\nRules: ${REPLY_RULES[key] || 'R5'}\n${ctx.policy.parameters.reply_sign_off}`;
   let r;
   try {
     r = await eff(ctx, 'helpdesk_reply', { ticket_id: ticketId, text }, `reply:${ticketId}:${key}`);
@@ -92,7 +97,7 @@ async function loadOrder(ctx, orderId) {
     order: {
       id: orderId, paid, refunded, credited, left,
       remaining: num(o.remaining) !== null ? c(o.remaining) : left,
-      customer: o.customer_id ?? o.customer ?? null,
+      customer: [o.customer_id, o.customer].find((x) => typeof x === 'string') ?? null,
       email: o.email ?? o.customer_email ?? null,
     },
   };
@@ -100,10 +105,12 @@ async function loadOrder(ctx, orderId) {
 
 function sameCustomer(t, order) {
   const tk = t.ticket || {};
-  const tid = t.customer_id ?? tk.customer_id ?? (typeof t.customer === 'string' ? t.customer : null) ?? (typeof tk.customer === 'string' ? tk.customer : null);
-  const tmail = t.email ?? tk.email ?? t.customer_email ?? tk.customer_email;
-  if (tid && order.customer && String(tid) !== String(order.customer)) return false;
-  if (tmail && order.email && String(tmail).toLowerCase() !== String(order.email).toLowerCase()) return false;
+  const strs = (...v) => v.filter((x) => typeof x === 'string' && x).map((x) => x.trim().toLowerCase());
+  const split = (list) => ({ mails: list.filter((x) => x.includes('@')), ids: list.filter((x) => !x.includes('@')) });
+  const a = split(strs(t.customer_id, tk.customer_id, t.customer, tk.customer, t.email, tk.email, t.customer_email, tk.customer_email));
+  const b = split(strs(order.customer, order.email));
+  if (a.ids.length && b.ids.length && !a.ids.some((x) => b.ids.includes(x))) return false;
+  if (a.mails.length && b.mails.length && !a.mails.some((x) => b.mails.includes(x))) return false;
   return true;
 }
 
@@ -179,7 +186,9 @@ async function onTicket(ctx, ticketId, hintOrder, depth = 0, via = null) {
   // R1: the amount, in cents, rounded down.
   let cents;
   if (read.full_refund) {
-    cents = order.left;
+    cents = Math.min(order.left, order.remaining);
+  } else if (num(read.percent) !== null && read.percent > 0 && read.percent <= 100 && num(read.amount) === null) {
+    cents = Math.floor((order.paid * read.percent) / 100);
   } else if (num(read.amount) !== null && read.amount > 0) {
     cents = Math.floor(read.amount * 100 + 1e-6);
   } else {
@@ -194,9 +203,9 @@ async function onTicket(ctx, ticketId, hintOrder, depth = 0, via = null) {
   // R6: a merged ticket must not refund the same request twice.
   if (via) {
     const same = await getState(ctx, `order_refund:${order.id}`);
-    if (same && same.ticket_id !== ticketId && same.cents === cents) {
+    if ((same && same.ticket_id !== ticketId && same.cents === cents) || order.refunded >= cents) {
       await tell(ctx, ticketId, 'already',
-        `A refund of ${fmt(cents)} for this request is already being processed, so we have not refunded it again.`, 'solved');
+        `A refund of ${fmt(cents)} for this request has already been made on this order, so we have not refunded it again.`, 'solved');
       return { status: 'handled', summary: `order ${order.id} already refunded ${fmt(cents)} for the same request; no second refund (R6, R5)` };
     }
   }
@@ -224,7 +233,7 @@ async function onTicket(ctx, ticketId, hintOrder, depth = 0, via = null) {
     await ctx.state.set(`ticket:${ticketId}`, { stage: 'awaiting', cents, order_id: order.id, approval_id: approvalId, at: nowIso(ctx) });
     const list = (await getState(ctx, 'pending_approvals')) || [];
     if (!list.some((x) => x.ticket_id === ticketId)) {
-      list.push({ ticket_id: ticketId, cents, at: nowIso(ctx) });
+      list.push({ ticket_id: ticketId, cents, approval_id: approvalId, at: nowIso(ctx) });
       await ctx.state.set('pending_approvals', list);
     }
     await ctx.state.set(`order_refund:${order.id}`, { ticket_id: ticketId, cents });
@@ -345,6 +354,12 @@ async function onSchedule(ctx) {
   let n = 0;
   for (const x of list) {
     if (new Date(ctx.now).getTime() - new Date(x.at).getTime() >= deadline) {
+      if (x.approval_id) {
+        try {
+          const a = unwrap(await ctx.call('teamchat_get_approval', { approval_id: x.approval_id }));
+          if (a?.status === 'approved' || a?.status === 'rejected') continue;
+        } catch { /* keep going: tell the customer */ }
+      }
       const sent = await reply(ctx, x.ticket_id, 'under-review',
         `Your refund request of ${ctx.money.fmt(x.cents)} is still under review. No refund has been made yet. We will update you when it is decided.`);
       if (sent) n++;
