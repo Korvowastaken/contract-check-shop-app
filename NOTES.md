@@ -1,0 +1,6 @@
+- Wrote app/logic.mjs: ticket.created, approval.decided, schedule.*, refund.settled, unknown->rejected.
+- Refund keys: refund:<ticket>; approval key approval:<ticket>:<cents>; replies/status keyed per ticket.
+- Approval at/above limit (R3/D7) via kit/flow.mjs requestApproval; decisions deduped by ctx.approvals.decide.
+- Pending approvals tracked in ctx.state for the schedule re-check.
+- Result field names of payments_get/get_ticket were guessed defensively; not verified against the world.
+- Tests are minimal (no fakeWorld scenario tests yet). Customer-match check depends on guessed field names.
