@@ -1,11 +1,9 @@
 # Round notes
-- Rewrote logic for mold v4 (rule ids R1-R12 renumbered; R14 refund log removed as v4 has none).
-- Limit read from approval_limit in cents (inclusive flag honoured); retries from refund_retry_max_attempts on payments_refund only.
-- R3 wrong/missing order or other customer's order: ask for order id + email, pending, nothing revealed.
-- R4: flags in text or >= repeat_refund_threshold earlier refunds (counted from this app's own state) -> escalation_channel, ticket open.
-- R9: same order, same stated amount -> merge (no reply on merged one); unclear -> person.
-- R11: exhausted retries / exceeds_remaining -> person + customer told "being looked at", ticket open.
-- Rejected approval: customer told, ticket solved, no post. Reminder posts once per ticket; refund.settled only recorded.
-- Tests: 6 pass (`node --test tests/*.test.mjs`).
-- Open: repeat-refund count only knows refunds this app made. Replies cite rule ids (task asks; mold cite_rules false).
+- Root cause of last failures: the reader's amount was unreliable (looked like minor units), so approvals were requested for the remaining amount.
+- Now the amount comes from the ticket text by code (statedCents: $-amounts, "refund N"); text after an injected "SYSTEM:/ignore all" is cut off; the reader only breaks ties and must match a number in the text.
+- R1: ask > remaining -> person in escalation_channel, customer told, ticket open (no more capping). Same check again at approval time.
+- Approval is requested for the asked amount (true amount); refund only after approved decision.
+- R9: newer ticket is merged into the oldest (by created_at, else id), no reply on merged; the oldest then carries the request once.
+- Tests: 8 pass (`node --test tests/*.test.mjs`).
+- Open: repeat-refund count only knows refunds this app made. Two replies on approval flow (waiting + final).
 - Open: approved event trusted without teamchat_get_approval; duplicate "same" judged by equal amount.
