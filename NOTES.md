@@ -1,7 +1,9 @@
-# Round notes (mold v12, check-change-1)
-- Added R24/R25: after an accepted refund, post once to refund_post_channel (policy param) via teamchat_post, key post:<refund key>, recorded in state before sending, retried up to max_transient_attempts.
-- Post failure never blocks refund or customer reply; it sets review:<ticket> and leaves the ticket open.
-- No backfill of earlier refunds; refused/uncertain refunds are not posted.
-- Test added: one post despite re-sent ticket and settlement.
-- Open: post is made at acceptance only (not from a settlement that arrives without recorded acceptance).
-- Open: no helpdesk_note tool, notes are state records (note:<ticket>:*); refund.settled field names guessed.
+# Round notes (mold v13, check-order-1)
+- Adapted logic to v13 policy: cap = min(paid, remaining); minimum from minimum_refund_amount; no fee/percent cap.
+- Removed reads of params that no longer exist (refund_fee_minor, refund_paid_cap_percent, max_transient_attempts); attempts budget only if the param exists.
+- Rule ids in replies/summaries remapped to R1-R14 of v13.
+- Unrecorded approval decisions are stored under review:approval:* (R9, R14).
+- Post to team chat only if refund_post_channel param exists (absent in v13).
+- Open: no helpdesk note tool, notes are state records (note:<ticket>:*); refund.settled field names guessed.
+- Open: settlement without recorded refund goes to review state, ticket not touched.
+- Tests: node --test tests/logic.test.mjs (all pass).
