@@ -129,6 +129,12 @@ async function onTicket(delivery, ctx) {
     if (unresolved && unresolved.ticket_id !== id) {
       return review(ctx, id, 'overlap', `Thank you for writing in. Another refund on order ${orderId} has not been confirmed yet, so a member of our team will review your request together with it before anything else is refunded. No refund has been issued for this ticket yet.`, `order ${orderId} has an unresolved refund from ${unresolved.ticket_id}; no overlapping refund, handed to a person, ticket pending (R3, R6, R8, R12)`, { order_id: orderId, other: unresolved.ticket_id });
     }
+    // R12: a solved/closed ticket with refund history we did not record goes to a person before any new money
+    const closed = /^(solved|closed)$/i.test(String(tk.status || t.status || ''));
+    const nReplies = Array.isArray(t.replies) ? t.replies.length : Number(t.replies) || 0;
+    if (closed && !(await ctx.state.get(`op:${orderId}:${id}`)) && (bb.refunded + bb.credited > 0 || nReplies > 0)) {
+      return review(ctx, id, 'closedhistory', 'Thank you for writing in. This ticket was already closed and the order shows earlier refund activity, so a member of our team needs to review the refund history before anything more is refunded. No new refund has been issued yet.', `closed ticket with uncertain refund history on ${orderId}; no money moved, handed to a person, ticket pending (R3, R9, R12)`, { order_id: orderId });
+    }
     // R5: nothing refundable remains
     if (!(await ctx.state.get(`op:${orderId}:${id}`)) && Math.max(0, Math.min(bb.paid, bb.remaining ?? left)) <= (P.zero_amount ?? 0)) {
       return finishWith(ctx, id, 'norefund', 'solved', `Thank you for writing in. We could not issue a refund for order ${orderId}: no refundable balance remains on it (${ctx.money.fmt(bb.refunded + bb.credited)} has already been returned of ${ctx.money.fmt(bb.paid)} paid).`, 'no refundable balance remains, explained, ticket solved, no refund call (R4, R5, R10, R12)');
