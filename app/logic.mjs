@@ -394,9 +394,17 @@ async function notifyTeam(ctx, op) {
   const channel = P.refund_notification_channel;
   if (!channel) return;
   const status = op.status === 'settled' ? 'settled' : 'accepted (initiated)';
-  const text = `Refund ${ctx.money.fmt(op.cents)} (${op.cents} minor units) for order ${op.order_id}, ticket ${op.ticket_id}: ${status}.`;
+  op.notify_text = op.notify_text || `Refund ${ctx.money.fmt(op.cents)} (${op.cents} minor units) for order ${op.order_id}, ticket ${op.ticket_id}: ${status}.`;
+  const text = op.notify_text;
+  // The kit counts attempts per key across deliveries: each recovery round (first post, then
+  // a later delivery such as the settlement) raises the budget by one round, same key and text.
+  const round = 1 + (P.transient_retry_limit || 0);
+  const rounds = op.notify_rounds || 0;
+  if (rounds >= 2) return; // unresolved: stays with staff (R21)
+  op.notify_rounds = rounds + 1;
+  await ctx.state.set(`op:${op.ticket_id}`, op);
   try {
-    const r = await eff(ctx, 'teamchat_post', { channel, text }, `notify:${op.order_id}:${op.ticket_id}`, { attempts: 1 + (P.transient_retry_limit || 0) });
+    const r = await eff(ctx, 'teamchat_post', { channel, text }, `notify:${op.order_id}:${op.ticket_id}`, { attempts: round * op.notify_rounds });
     if (errOf(r)) throw new Error(errOf(r));
     op.notified = true;
     await ctx.state.set(`op:${op.ticket_id}`, op);
