@@ -1,8 +1,7 @@
-# Round notes (mold v11, check-order-1)
-- Fixed R9: amounts of refunds already granted ("thanks for the $37.50") are skipped; the new "another $12.45" request is paid against the remaining balance (requestedAmounts).
-- Fixed R13/R22: store-credit wording widened (shop balance/account, spend next time); ctx.read remedy check when hints but no card words. Review: customer told, ticket open, state review:<ticket>.
-- Fixed R1/R4: "half/a third/N% of what I paid" (or of the remaining) is computed in cents, rounded down, no question.
-- Kept: disputed/no-order review (R3, R8, R22), duplicate merge (R9), R20 sentence filter, R17 outbox, settlement correlation by refund_id then order_id.
-- Open: no helpdesk_note tool, internal notes are state records (note:<ticket>:*).
-- Open: refund.settled field names guessed (refund_id, order_id); amount-less requests still ask the customer (R4).
-- Tests: tests/logic.test.mjs (13 pass).
+# Round notes (mold v12, check-change-1)
+- Added R24/R25: after an accepted refund, post once to refund_post_channel (policy param) via teamchat_post, key post:<refund key>, recorded in state before sending, retried up to max_transient_attempts.
+- Post failure never blocks refund or customer reply; it sets review:<ticket> and leaves the ticket open.
+- No backfill of earlier refunds; refused/uncertain refunds are not posted.
+- Test added: one post despite re-sent ticket and settlement.
+- Open: post is made at acceptance only (not from a settlement that arrives without recorded acceptance).
+- Open: no helpdesk_note tool, notes are state records (note:<ticket>:*); refund.settled field names guessed.

@@ -1,12 +1,13 @@
 {
-  "mold_version": 11,
+  "mold_version": 12,
   "parameters": {
     "refund_paid_cap_percent": 100,
     "minimum_refund_minor": 1,
     "refund_fee_minor": 0,
     "refund_deadline_days": null,
     "approval_limit_minor": null,
-    "max_transient_attempts": 3
+    "max_transient_attempts": 3,
+    "refund_post_channel": "#approvals"
   },
   "guard": {
     "approval_limit": null,

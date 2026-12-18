@@ -219,7 +219,29 @@ async function execute(ctx, op, round) {
   await ctx.state.set(`op:${op.order_id}:${id}`, op);
   if (op.refund_id) await ctx.state.set(`refund:${op.refund_id}`, { ticket_id: id, order_id: op.order_id, cents: op.cents });
   await ctx.state.set(`order-line:${op.order_id}:order`, { ticket_id: id, refund_id: op.refund_id });
-  return resume(ctx, id, op);
+  const posted = await postRefund(ctx, op, key);
+  const out = await resume(ctx, id, op);
+  if (!posted) { // R25: unresolved post keeps the canonical ticket open; refund and reply stand
+    await ctx.state.set(`review:${id}`, { reason: 'refund channel post outstanding', refund_id: op.refund_id, order_id: op.order_id });
+    await status(ctx, id, 'open', 'post-open');
+    return { status: out.status, summary: `${out.summary}; refund channel post unresolved, kept outstanding, ticket open for human review (R25)` };
+  }
+  return out;
+}
+
+// R24/R25: informational post of an accepted refund, recorded before sending, same key on retry.
+async function postRefund(ctx, op, opKey) {
+  const channel = ctx.policy.parameters.refund_post_channel;
+  if (!channel) return true;
+  const key = `post:${opKey}`;
+  const rec = (await ctx.state.get(key)) || { channel, key, text: `Refund initiated for ticket ${op.ticket_id}: ${ctx.money.fmt(op.cents)} on order ${op.order_id}, status ${op.status}.`, sent: false };
+  if (rec.sent) return true;
+  await ctx.state.set(key, rec);
+  try {
+    await ctx.effect('teamchat_post', { channel: rec.channel, text: rec.text }, { key, attempts: ctx.policy.parameters.max_transient_attempts });
+    await ctx.state.set(key, { ...rec, sent: true });
+    return true;
+  } catch (e) { ctx.log('post_failed', { key, error: String(e?.message ?? e) }); return false; }
 }
 
 // Internal note (no note tool in this world): durable record of order, amount and rules.

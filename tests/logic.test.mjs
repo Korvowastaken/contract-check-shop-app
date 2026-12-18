@@ -120,3 +120,11 @@ test('half of what I paid is computed without asking', async () => {
   assert.equal(of(w, 'payments_refund')[0].args.amount, 4317);
   assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'pending');
 });
+test('R24/R25: refund posted once to the refund channel, even when re-sent and settled', async () => {
+  const w = mk('Please refund everything, I want all my money back.', pay);
+  await run(w, [tk, { ...tk, request_id: 'again' }, st]);
+  const posts = of(w, 'teamchat_post');
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].args.channel, /approvals/);
+  assert.match(posts[0].args.text, /T-1/);
+});
