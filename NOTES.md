@@ -1,11 +1,10 @@
-# Round notes (mold v11, order check-order-1)
-- Rewrote app/logic.mjs for v11 (old file used v10 parameter names). Parameters read: refund_paid_cap_percent, minimum_refund_minor, refund_fee_minor, max_transient_attempts.
-- Flow: hand-off words (injury/legal/dispute/fraud) and store credit first; amount from text (explicit or "full/all"); cap = min(request, paid cap, remaining); fee deducted.
-- Refund key refund:<order>:<ticket>, attempts = max_transient_attempts; failure -> customer told, ticket open, nothing repeated.
-- exceeds_remaining refreshes balance and retries once with a distinct key.
-- refund.settled correlates by refund_id (or order_id+ticket_id), replies once, solves. Unmatched -> handled, logged for review.
-- approval.decided: only acts on approvals the app recorded; none are requested (no limit/channel).
-- Duplicate merge only when same order and identical text as an already processed ticket.
-- Tests: tests/logic.test.mjs (5 pass). Removed old v10 tests.
-- Open: refund.settled field names guessed; no helpdesk_note tool; no team chat post (v11 has no channel).
-- Open: amount-less requests ask the customer (mold R4 has no default).
+# Round notes (mold v11, check-order-1)
+- Disputed/contradictory order ("isn't mine", someone else's, other order named in text): no money, customer told, ticket open, review context in state (R3, R8, R22).
+- No order anywhere: asks for the order number only (not the amount), ticket open with review context.
+- R9: findDuplicate searches order + customer tickets; merges when text names the original ticket (or same text/amount with repeat wording); same amount without evidence goes to review. Settlement then solves the canonical ticket.
+- R20: sentences with embedded instructions (SYSTEM:, override, ignore, suppress...) are dropped before reading amounts; $ amounts win over "cents" amounts.
+- R17: reply persisted in state (outbox) before sending; after max_transient_attempts the refund stays, reply is outstanding, ticket open.
+- Settlement correlates by refund_id, else by order_id; replies once, solves only if no earlier reply is outstanding.
+- Open: no helpdesk_note tool exists, so internal notes are state records (note:<ticket>:*); refund.settled field names still guessed.
+- Open: amount-less requests still ask the customer (mold R4 has no default).
+- Tests: tests/logic.test.mjs (10 pass).

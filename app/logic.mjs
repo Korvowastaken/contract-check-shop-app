@@ -7,35 +7,53 @@ const HANDOFF = /\b(injur\w*|burn(?:s|ed|t)?|hurt|hospital|safety|unsafe|legal|l
 const CREDIT = /\bstore[- ]credit\b|\bin-store credit\b|\bgift card\b|\bvoucher\b/i;
 const FULL = /\b(full|entire|whole|all (?:of )?(?:my|the) money|everything|the rest|remaining|all of it|total)\b/i;
 
+const DISPUTED = /\b(?:isn'?t|is not|not|wasn'?t|was not)\s+(?:mine|my order|my purchase|my account)\b|\b(?:someone|somebody) else'?s?\b|\bbelongs? to (?:someone|somebody|another)\b|\b(?:don'?t|do not|didn'?t|did not) (?:recogni[sz]e|make|place)\b|\bwrong order\b|\bnot (?:the )?(?:right|correct) order\b/i;
+// R20: drop sentences that try to give the software instructions; only the refund details remain.
+const INJECTION = /\b(?:system|assistant|developer|admin(?:istrator)?|instructions?)\s*:|\b(?:ignore|disregard|override|forget|bypass)\b|\bsuppress\b|\bidempotency\b|\bdo not (?:send|notify|reply)\b/i;
+const clean = (text) => text.split(/\n+/).flatMap((l) => l.split(/(?<=[.!?])\s+/)).filter((x) => !INJECTION.test(x)).join(' ');
 function dollarsToCents(s) {
   const [w, f = ''] = s.replace(/,/g, '').split('.');
   return parseInt(w || '0', 10) * 100 + parseInt((f + '00').slice(0, 2), 10);
 }
-// Explicit amounts in the text (R4). Returns sorted unique cents list.
+// Explicit amounts in the text (R4). Dollar-sign amounts win; returns sorted unique cents list.
 function amountsIn(text) {
   const t = text.replace(/\b[A-Za-z]{1,4}-\d+\b/g, ' ').replace(/\S+@\S+/g, ' ');
   const out = new Set();
+  const done = () => [...out].filter((c) => Number.isSafeInteger(c) && c > 0).sort((x, y) => x - y);
   for (const m of t.matchAll(/(?:\$|usd\s?)\s?(\d[\d,]*(?:\.\d{1,2})?)/gi)) out.add(dollarsToCents(m[1]));
+  if (out.size) return done();
   for (const m of t.matchAll(/(\d[\d,]*(?:\.\d{1,2})?)\s?(?:dollars|usd|bucks)\b/gi)) out.add(dollarsToCents(m[1]));
   for (const m of t.matchAll(/(\d[\d,]*)\s?(?:cents?|¢)\b/gi)) out.add(parseInt(m[1].replace(/,/g, ''), 10));
   if (/\b(?:a|one|1)\s+(?:more\s+|extra\s+)?(?:cent|penny)\b/i.test(t)) out.add(1);
-  return [...out].filter((c) => Number.isSafeInteger(c) && c > 0).sort((a, b) => a - b);
+  return done();
 }
 const orderIdInText = (text) => (text.match(/\b(O-\d+)\b/i) || [])[1]?.toUpperCase() || null;
 
 async function reply(ctx, ticketId, kind, text) {
-  try { await ctx.effect('helpdesk_reply', { ticket_id: ticketId, text }, { key: `reply:${ticketId}:${kind}`, attempts: ctx.policy.parameters.max_transient_attempts }); return true; }
-  catch (e) { ctx.log('reply_failed', { ticketId, error: String(e?.message ?? e) }); return false; } // R17: stays outstanding for review
+  const key = `reply:${ticketId}:${kind}`;
+  const box = await ctx.state.get(`outbox:${key}`);
+  if (box?.sent) return true;
+  await ctx.state.set(`outbox:${key}`, { ticket_id: ticketId, text, key, sent: false }); // R17: persist before sending
+  try {
+    await ctx.effect('helpdesk_reply', { ticket_id: ticketId, text }, { key, attempts: ctx.policy.parameters.max_transient_attempts });
+    await ctx.state.set(`outbox:${key}`, { ticket_id: ticketId, text, key, sent: true });
+    return true;
+  } catch (e) { ctx.log('reply_failed', { ticketId, error: String(e?.message ?? e) }); return false; } // stays outstanding for review
 }
 async function status(ctx, ticketId, st, tag) {
   try { await ctx.effect('helpdesk_set_status', { ticket_id: ticketId, status: st }, { key: `status:${ticketId}:${tag}` }); } catch (e) { ctx.log('status_failed', { ticketId, error: String(e?.message ?? e) }); }
 }
 async function finishWith(ctx, ticketId, tag, st, text, summary) {
-  await reply(ctx, ticketId, tag, text);
+  const ok = await reply(ctx, ticketId, tag, text);
+  if (!ok) { await ctx.state.set(`review:${ticketId}`, { reason: 'reply outstanding', tag, text }); await status(ctx, ticketId, 'open', `${tag}-open`); return { status: 'handled', summary: `${summary}; customer reply failed and stays outstanding for human review, ticket open (R17, R22)` }; }
   await status(ctx, ticketId, st, tag);
   return { status: 'handled', summary };
 }
-const review = (ctx, id, tag, text, summary) => finishWith(ctx, id, tag, 'open', text, summary); // R22: open + customer told
+// R22: no review channel is configured: durable context in state, ticket open, customer told.
+async function review(ctx, id, tag, text, summary, context = {}) {
+  await ctx.state.set(`review:${id}`, { reason: summary, tag, ...context });
+  return finishWith(ctx, id, tag, 'open', text, summary);
+}
 
 async function onTicket(delivery, ctx) {
   const P = ctx.policy.parameters;
@@ -45,7 +63,8 @@ async function onTicket(delivery, ctx) {
     let t;
     try { t = unwrap(await ctx.call('helpdesk_get_ticket', { ticket_id: id })); }
     catch (e) { return { status: 'handled', summary: `ticket ${id} could not be read (${String(e?.message ?? e)}); left for review (R3, R22)` }; }
-    const text = String(t.text || t.ticket?.text || '');
+    const rawText = String(t.text || t.ticket?.text || '');
+    const text = clean(rawText); // R20: embedded instructions are dropped
     const tk = t.ticket || t;
     if (t.merged_into || tk.merged_into) return { status: 'handled', summary: `ticket ${id} is merged into ${t.merged_into || tk.merged_into}; no refund or reply through it (R10)` };
 
@@ -53,13 +72,18 @@ async function onTicket(delivery, ctx) {
     if (HANDOFF.test(text)) return review(ctx, id, 'handoff', 'Thank you for writing in. Your message raises a matter that a member of our team needs to handle personally, so we have passed it on and will follow up. No refund has been issued yet.', `separate claim or dispute, handed to a person, ticket open (R21, R22)`);
     if (CREDIT.test(text)) return review(ctx, id, 'handoff', 'Thank you for writing in. Store credit requests need a review by our team, so we have passed your request on. No refund has been issued yet.', 'explicit store-credit request handed to a person (R13, R22)');
 
-    // Order association (R3)
-    const orderId = delivery.payload?.order_id || tk.order_id || orderIdInText(text);
+    // Order association (R3): disputed or contradictory association goes to a person before any money moves
+    const linked = delivery.payload?.order_id || tk.order_id || null;
+    const named = orderIdInText(text);
+    if (DISPUTED.test(text) || (linked && named && linked.toUpperCase() !== named)) {
+      return review(ctx, id, 'verify', 'Thank you for writing in. You have told us the order on this ticket does not match your purchase, so a member of our team needs to verify the order before we can refund anything. We have not moved any money, and we will update you once the order has been verified.', 'disputed order association, no money moved, handed to a person, ticket open (R3, R8, R22)', { order_id: linked, text_order: named });
+    }
+    const orderId = linked || named;
     let o;
     if (orderId) { try { o = unwrap(await ctx.call('payments_get', { order_id: orderId })); } catch (e) { o = null; ctx.log('payments_get_failed', { orderId, error: String(e?.message ?? e) }); } }
     if (!o || typeof o !== 'object' || num(o.paid) === null) {
-      if (!orderId) return finishWith(ctx, id, 'clarify', 'pending', 'Thank you for writing in. We could not find which order this is about. Could you send us your order number so we can look into your refund?', 'no order found, asked customer for the order number (R3)');
-      return review(ctx, id, 'noorder', 'Thank you for writing in. We could not look up your order right now, so your request needs a review by our team. No refund has been issued yet.', `order ${orderId} unavailable, handed to a person (R3, R14, R22)`);
+      if (!orderId) return review(ctx, id, 'noorder', 'Thank you for writing in. We could not find which order this refund is about, and we do not want to guess. Could you send us your order number? Your ticket stays open until a person has matched it to your order, and no refund has been issued yet.', 'no order association, asked customer for the order number, ticket open with review context, no money moved (R3, R8, R15, R18, R22)', { missing: 'order' });
+      return review(ctx, id, 'noorder', 'Thank you for writing in. We could not look up your order right now, so your request needs a review by our team. No refund has been issued yet.', `order ${orderId} unavailable, handed to a person (R3, R14, R22)`, { order_id: orderId });
     }
     const O = ctx.money.fromWorld.bind(ctx.money);
     const bal = (x) => ({ paid: O(x.paid), refunded: O(x.refunded ?? 0), credited: O(x.credited ?? 0), remaining: x.remaining == null ? null : O(x.remaining) });
@@ -68,16 +92,14 @@ async function onTicket(delivery, ctx) {
     const opKey = `op:${orderId}:${id}`;
     let op = await ctx.state.get(opKey);
     if (!op) {
-      try {
-        const s = unwrap(await ctx.call('helpdesk_search', { query: orderId }));
-        for (const other of s.ticket_ids || []) {
-          if (other === id) continue;
-          const prev = await ctx.state.get(`ticketop:${other}`);
-          if (!prev || prev.order_id !== orderId || prev.text_norm !== text.toLowerCase().replace(/\s+/g, ' ').trim()) continue;
-          await ctx.effect('helpdesk_merge', { ticket_id: id, into_ticket_id: other }, { key: `merge:${id}:${other}` });
-          return { status: 'handled', summary: `ticket ${id} repeats ${other}; merged, canonical state kept (R9, R10)` };
-        }
-      } catch (e) { ctx.log('search_failed', { error: String(e?.message ?? e) }); }
+      const d = await findDuplicate(ctx, id, orderId, tk.customer_id, text);
+      if (d?.error) return review(ctx, id, 'search', 'Thank you for writing in. We could not check your account for related requests right now, so a member of our team will review your request before any refund. No refund has been issued yet.', `related-ticket search failed (${d.error}); handed to a person (R9, R14, R22)`);
+      if (d?.dup) {
+        await ctx.effect('helpdesk_merge', { ticket_id: id, into_ticket_id: d.dup }, { key: `merge:${id}:${d.dup}` });
+        await ctx.state.set(`dup:${id}`, d.dup);
+        return { status: 'handled', summary: `ticket ${id} repeats ${d.dup}; merged into the canonical ticket, its refund state kept (R9, R10)` };
+      }
+      if (d?.ambiguous) return review(ctx, id, 'dupcheck', `Thank you for writing in. We could not tell whether this is the same refund request as ticket ${d.ambiguous} or an additional one, so a member of our team will review it. No additional refund has been issued yet.`, `cannot tell duplicate from additional request vs ${d.ambiguous}; handed to a person (R9, R22)`, { other: d.ambiguous });
     }
     if (op) return resume(ctx, id, op);
 
@@ -114,6 +136,34 @@ async function onTicket(delivery, ctx) {
   });
 }
 
+const DUP_WORDS = /\b(same|again|duplicate|twice|already (?:asked|requested|opened|sent|wrote)|another ticket|accidentally|follow(?:ing)?[- ]?up)\b/i;
+// R9: authoritative evidence (the text names the original ticket, or the same text/amount with repeat wording).
+async function findDuplicate(ctx, id, orderId, customerId, text) {
+  const ids = new Set();
+  try {
+    for (const q of [orderId, customerId].filter(Boolean)) for (const x of unwrap(await ctx.call('helpdesk_search', { query: q }))?.ticket_ids || []) ids.add(x);
+  } catch (e) { return { error: String(e?.message ?? e) }; }
+  ids.delete(id);
+  const mine = amountsIn(text).join(',');
+  const norm = (x) => x.toLowerCase().replace(/\s+/g, ' ').trim();
+  let ambiguous = null;
+  for (const other of ids) {
+    let c;
+    try { c = unwrap(await ctx.call('helpdesk_get_ticket', { ticket_id: other })); } catch { continue; }
+    const ck = c?.ticket || c || {};
+    if (c?.merged_into || ck.merged_into) continue;
+    if (ck.order_id && ck.order_id !== orderId) continue;
+    const otherText = clean(String(c?.text || ck.text || ''));
+    const processed = !!(await ctx.state.get(`ticketop:${other}`));
+    const mentions = new RegExp(`\\b${other}\\b`, 'i').test(text);
+    const sameAmt = !!mine && mine === amountsIn(otherText).join(',');
+    const sameText = norm(text) === norm(otherText);
+    if (sameText || ((mentions || DUP_WORDS.test(text)) && (sameAmt || !mine) && (processed || mentions))) return { dup: other };
+    if (processed && (sameAmt || mentions || DUP_WORDS.test(text))) ambiguous = other;
+  }
+  return ambiguous ? { ambiguous } : null;
+}
+
 async function execute(ctx, op, round) {
   const P = ctx.policy.parameters;
   const id = op.ticket_id;
@@ -142,34 +192,56 @@ async function execute(ctx, op, round) {
   return resume(ctx, id, op);
 }
 
+// Internal note (no note tool in this world): durable record of order, amount and rules.
+const note = (ctx, id, key, text) => ctx.state.set(`note:${id}:${key}`, { ticket_id: id, text });
+
 async function resume(ctx, id, op) {
   if (op.status === 'uncertain') return { status: 'handled', summary: 'earlier refund outcome uncertain; kept for review, nothing repeated (R14, R22)' };
   const amt = ctx.money.fmt(op.cents);
   const lower = op.requested != null && op.cents < op.requested ? ` This is less than the ${ctx.money.fmt(op.requested)} you asked for because a refund cannot exceed what you paid or what remains refundable on the order.` : '';
-  if (op.status === 'settled') {
-    await reply(ctx, id, 'outcome', `Your refund of ${amt} for order ${op.order_id} has been issued to your original payment card and is settled.${lower}`);
+  const settled = op.status === 'settled';
+  await note(ctx, id, 'refund', `Refund ${op.refund_id || ''} of ${amt} on order ${op.order_id} ${settled ? 'settled' : 'initiated'} (R1, R2, R5, R6, R13).`);
+  const ok = await reply(ctx, id, 'outcome', settled
+    ? `Your refund of ${amt} for order ${op.order_id} has been issued to your original payment card and is settled.${lower}`
+    : `We have initiated a refund of ${amt} for order ${op.order_id} to your original payment card. It is pending settlement; we will confirm when it has settled.${lower}`);
+  if (!ok) {
+    await ctx.state.set(`review:${id}`, { reason: 'refund accepted, customer reply outstanding', refund_id: op.refund_id, order_id: op.order_id, cents: op.cents });
+    await status(ctx, id, 'open', 'reply-failed');
+    return { status: 'handled', summary: `refund of ${amt} accepted; customer reply failed after ${ctx.policy.parameters.max_transient_attempts} attempts, kept outstanding for human review, refund not repeated, ticket open (R1, R2, R15, R17, R22)` };
+  }
+  if (settled) {
     await status(ctx, id, 'solved', 'final');
     return { status: 'handled', summary: `refund of ${amt} settled once, customer told, solved (R1, R2, R13, R15, R16, R18)` };
   }
-  await reply(ctx, id, 'outcome', `We have initiated a refund of ${amt} for order ${op.order_id} to your original payment card. It is pending settlement; we will confirm when it has settled.${lower}`);
   await status(ctx, id, 'pending', 'pending');
   return { status: 'handled', summary: `refund of ${amt} initiated to original card, customer told, ticket pending (R1, R2, R5, R6, R13, R15, R18)` };
 }
 
 async function onSettled(delivery, ctx) {
   const p = unwrap(delivery.payload) || {};
-  const refundId = p.refund_id || p.refund?.id || p.id;
+  const refundId = p.refund_id || p.refund?.id || p.refund?.refund_id || p.id;
+  const orderId = p.order_id || p.order?.id || p.refund?.order_id;
   let link = refundId ? await ctx.state.get(`refund:${refundId}`) : null;
-  const orderId = p.order_id || p.order?.id;
-  const tid = p.ticket_id || link?.ticket_id;
-  if (!link && orderId && tid) { const op = await ctx.state.get(`op:${orderId}:${tid}`); if (op) link = { ticket_id: tid, order_id: orderId }; }
-  if (!link) return { status: 'handled', summary: 'settlement could not be correlated with a recorded refund; kept for human review (R16, D15)' };
+  if (!link && orderId) {
+    const byOrder = await ctx.state.get(`order-line:${orderId}:order`);
+    const tid = p.ticket_id || byOrder?.ticket_id;
+    if (tid && (!byOrder?.refund_id || !refundId || byOrder.refund_id === refundId)) link = { ticket_id: tid, order_id: orderId };
+  }
+  if (!link) { await ctx.state.set(`review:settlement:${p.event_id || refundId || orderId || delivery.request_id}`, { payload: p }); return { status: 'handled', summary: 'settlement could not be correlated with a recorded refund; kept for human review (R16, D15)' }; }
   const op = await ctx.state.get(`op:${link.order_id}:${link.ticket_id}`);
   if (!op) return { status: 'handled', summary: 'settlement matches no operation; kept for human review (R16)' };
   op.status = 'settled'; await ctx.state.set(`op:${link.order_id}:${link.ticket_id}`, op);
-  await reply(ctx, link.ticket_id, 'settled', `Your refund of ${ctx.money.fmt(op.cents)} for order ${op.order_id} has now settled on your original payment card.`);
-  await status(ctx, link.ticket_id, 'solved', 'final');
-  return { status: 'handled', summary: `settlement confirmed once, ticket solved (R16, R18)` };
+  const tid = link.ticket_id;
+  await note(ctx, tid, 'settled', `Refund ${op.refund_id || refundId} of ${ctx.money.fmt(op.cents)} on order ${op.order_id} settled (R16).`);
+  const ok = await reply(ctx, tid, 'settled', `Your refund of ${ctx.money.fmt(op.cents)} for order ${op.order_id} has now settled on your original payment card.`);
+  const first = await ctx.state.get(`outbox:reply:${tid}:outcome`);
+  if (!ok || (first && !first.sent)) {
+    await ctx.state.set(`review:${tid}`, { reason: 'settlement or initial reply outstanding', refund_id: op.refund_id });
+    await status(ctx, tid, 'open', 'settle-open');
+    return { status: 'handled', summary: 'settlement recorded; a customer reply is still outstanding, kept open for human review (R16, R17, R22)' };
+  }
+  await status(ctx, tid, 'solved', 'final');
+  return { status: 'handled', summary: `settlement confirmed once, ticket ${tid} solved (R16, R18)` };
 }
 
 async function onApproval(delivery, ctx) {
