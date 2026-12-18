@@ -1,13 +1,12 @@
 {
-  "mold_version": 12,
+  "mold_version": 13,
   "parameters": {
-    "refund_paid_cap_percent": 100,
-    "minimum_refund_minor": 1,
-    "refund_fee_minor": 0,
-    "refund_deadline_days": null,
-    "approval_limit_minor": null,
-    "max_transient_attempts": 3,
-    "refund_post_channel": "#approvals"
+    "minimum_refund_amount": 1,
+    "zero_amount": 0,
+    "refund_cap_basis": "min(paid, remaining)",
+    "refund_request_age_limit": null,
+    "approval_limit": null,
+    "approval_channel": null
   },
   "guard": {
     "approval_limit": null,
@@ -25,7 +24,7 @@
     "decision_kind": "approval.decided"
   },
   "replies": {
-    "style": "Clear, concise, professional and helpful. State the actual refund outcome, amount when known, destination, settlement status and required next action in plain language.",
+    "style": "Concise, polite and factual. Clearly state the refund amount and current outcome, explain any balance-related reduction and ask targeted clarification questions when necessary. Use the original helpdesk ticket or its canonical merged destination.",
     "sign_off": null,
     "cite_rules": false
   }
