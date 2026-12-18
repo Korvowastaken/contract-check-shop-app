@@ -1,7 +1,11 @@
-# Round notes (mold v10, change check-change-1)
-- Team chat post (R19-R21) to refund_notification_channel in finish(), key notify:<order>:<ticket>, op.notified tracked separately.
-- Fix: kit attempt budget is per key across deliveries, so a later settlement could never retry a failed post. Now each recovery round (first post, then next delivery) raises the budget by 1+transient_retry_limit; max 2 rounds, same key and text.
-- Failed post leaves a staff hand-off record; refund and customer reply unaffected.
-- C-R12-02 (refund 503 twice): code already hands off with ticket open and no team post; cause of the check failure not found.
-- Open: uncertain-outcome refunds are not recovered/posted on a later settlement (R20/D29).
-- Open: refund.settled field names guessed; no helpdesk_note tool.
+# Round notes (mold v11, order check-order-1)
+- Rewrote app/logic.mjs for v11 (old file used v10 parameter names). Parameters read: refund_paid_cap_percent, minimum_refund_minor, refund_fee_minor, max_transient_attempts.
+- Flow: hand-off words (injury/legal/dispute/fraud) and store credit first; amount from text (explicit or "full/all"); cap = min(request, paid cap, remaining); fee deducted.
+- Refund key refund:<order>:<ticket>, attempts = max_transient_attempts; failure -> customer told, ticket open, nothing repeated.
+- exceeds_remaining refreshes balance and retries once with a distinct key.
+- refund.settled correlates by refund_id (or order_id+ticket_id), replies once, solves. Unmatched -> handled, logged for review.
+- approval.decided: only acts on approvals the app recorded; none are requested (no limit/channel).
+- Duplicate merge only when same order and identical text as an already processed ticket.
+- Tests: tests/logic.test.mjs (5 pass). Removed old v10 tests.
+- Open: refund.settled field names guessed; no helpdesk_note tool; no team chat post (v11 has no channel).
+- Open: amount-less requests ask the customer (mold R4 has no default).

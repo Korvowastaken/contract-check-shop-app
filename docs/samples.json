@@ -29,7 +29,7 @@
      "clock_origin": "2026-01-05T09:00:00Z",
      "ended": false,
      "end_reason": null,
-     "events": 53,
+     "events": 89,
      "ai_mode": "mcp_agent",
      "phase": {
       "id": "order",
