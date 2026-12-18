@@ -67,7 +67,7 @@ const isMergedErr = (e) => /ticket_merged/.test(msgOf(e));
 // R9: one reply per key; no rule citations (mold cite_rules false). Returns {sent, merged_into}.
 async function reply(ctx, ticketId, key, text) {
   const P = ctx.policy.parameters;
-  const attempts = 1 + (P.reply_automatic_retries_after_uncertain_write || 0);
+  const attempts = 1 + (P.transient_retry_limit || 0);
   try {
     const r = await eff(ctx, 'helpdesk_reply', { ticket_id: ticketId, text }, `reply:${ticketId}:${key}`, { attempts });
     const err = errOf(r);
@@ -188,7 +188,7 @@ async function onTicket(ctx, ticketId, hintOrder) {
     return toStaff(ctx, { ticket_id: ticketId, order_id: hintOrder, reason: 'ticket could not be read' }, null, 'R2, R11');
   }
   const target = t.merged_into ?? t.ticket?.merged_into;
-  if (target) return { status: 'handled', summary: `ticket ${ticketId} is merged into ${target}: skipped (R5)` };
+  if (target) return { status: 'handled', summary: `ticket ${ticketId} is merged into ${target}: skipped (R10)` };
 
   // Resume earlier work on this ticket; never repeat a refund.
   const prior = await getState(ctx, `op:${ticketId}`);
@@ -245,22 +245,23 @@ async function decide(ctx, ticketId, t, read, text, order0, ask) {
   if (read && read.asks_refund === false && !FULL_RE.test(text) && !/\brefund/i.test(text)) return ask('whether you want a card refund and for what amount', 'R1', 'need-intent');
 
   // R1: optional request-age cutoff.
-  if (typeof P.refund_window === 'number') {
+  if (typeof P.refund_eligibility_window === 'number') {
     const created = t.ticket?.created_at ?? t.created_at;
-    if (created && ctx.dates.daysBetween(created, ctx.now) > P.refund_window) {
+    if (created && ctx.dates.daysBetween(created, ctx.now) > P.refund_eligibility_window) {
       await tell(ctx, ticketId, 'outside-window', 'Your request is outside the refund window, so no refund has been made.', 'solved');
-      return { status: 'handled', summary: 'request older than refund_window; no refund (R1)' };
+      return { status: 'handled', summary: 'request older than refund_eligibility_window; no refund (R17)' };
     }
   }
 
   // R4: inconsistent balances or credits go to staff.
   const left = order.paid - order.refunded;
   if (order.refunded < 0 || order.credited < 0 || order.refunded > order.paid ||
-      (order.remaining !== null && (order.remaining > left || order.remaining < 0))) {
+      (order.remaining !== null && order.remaining < 0)) {
     return toStaff(ctx, rec('balances are inconsistent', { balances, requested: req.cents }), 'Thank you for your message. A person will check your order balance and follow up. No refund has been made yet.', 'R4, R11');
   }
-  if (order.credited > 0) {
-    return toStaff(ctx, rec('order has credit; remaining card capacity cannot be verified', { balances, requested: req.cents }), 'Thank you for your message. A person will check your order and follow up. No refund has been made yet.', 'R4, R11');
+  // R16: store credit is never substituted; a request for it goes to a person.
+  if (/store[- ]credit|gift ?card|voucher/i.test(cleanPart(text)) && !/\bcard refund|original (payment|card)|to my card/i.test(text)) {
+    return toStaff(ctx, rec('store credit requested', { balances }), 'Thank you for your message. A person will review your request. No refund has been made yet.', 'R16');
   }
 
   // R5: an unresolved or earlier operation on this order.
@@ -290,13 +291,14 @@ async function decide(ctx, ticketId, t, read, text, order0, ask) {
   }
 
   // R4: one final amount.
-  const fee = Math.max(0, P.refund_fee || 0);
-  const cap = Math.min(req.cents, order.remaining ?? left, left);
-  const cents = cap - fee;
-  if (cents <= (P.no_refund_amount || 0)) {
+  const pctOf = (c, p) => Math.floor((c * (p ?? 100)) / 100);
+  const paidCap = pctOf(order.paid, P.amount_paid_cap_percent);
+  const remCap = pctOf(order.remaining ?? (left - order.credited), P.remaining_balance_cap_percent);
+  const cents = Math.min(req.cents, paidCap, remCap);
+  if (cents < (P.minimum_refund_amount ?? 1)) {
     await tell(ctx, ticketId, 'nothing-refundable',
-      `We could not issue a refund: after the refundable balance (${fmt(Math.max(0, order.remaining ?? left))}) and any fee, nothing can be refunded on this order. No refund has been made.`, 'solved');
-    return { status: 'handled', summary: `no refundable amount (${fmt(cents)} after cap and fee); no refund, customer told (R4, R8)` };
+      `We could not issue a refund: after the refundable balance (${fmt(Math.max(0, order.remaining ?? left - order.credited))}), nothing can be refunded on this order. No refund has been made.`, 'solved');
+    return { status: 'handled', summary: `no refundable amount (${fmt(cents)} after caps); no refund, customer told (R2, R4, R15)` };
   }
 
   // R5: persist the operation before submitting.
@@ -309,7 +311,7 @@ async function decide(ctx, ticketId, t, read, text, order0, ask) {
 
 async function submit(ctx, op) {
   const P = ctx.policy.parameters;
-  const attempts = 1 + (P.refund_automatic_retries_after_uncertain_write || 0);
+  const attempts = 1 + (P.transient_retry_limit || 0);
   const rec = (reason) => ({ ticket_id: op.ticket_id, order_id: op.order_id, reason, requested: op.asked, proposed: op.cents, balances: op.balances, refund_key: op.key });
   let res; let failure = null; let uncertain = false;
   try {
@@ -349,11 +351,11 @@ async function finish(ctx, op) {
   const fmt = (c) => ctx.money.fmt(c);
   if (!op.replied) {
     const settled = op.status === 'settled';
-    const r = await tell(ctx, op.ticket_id, 'outcome', settled ? settledText(ctx, op.cents) : submitted(ctx, op.cents, op.asked), 'solved',
+    const r = await tell(ctx, op.ticket_id, settled ? 'settled' : 'outcome', settled ? settledText(ctx, op.cents) : submitted(ctx, op.cents, op.asked), settled ? 'solved' : 'pending',
       { order_id: op.order_id, requested: op.asked, proposed: op.cents, refund_key: op.key });
     if (r.sent) { op.replied = true; await ctx.state.set(`op:${op.ticket_id}`, op); }
   }
-  return { status: 'handled', summary: `refund of ${fmt(op.cents)} ${op.status === 'settled' ? 'settled' : 'submitted'} once; customer told, ticket solved (R4, R5, R8, R9)` };
+  return { status: 'handled', summary: `refund of ${fmt(op.cents)} ${op.status === 'settled' ? 'settled' : 'submitted'} once; customer told, ticket ${op.status === 'settled' ? 'solved' : 'pending'} (R2, R4, R9, R13, R14, R15)` };
 }
 
 async function resume(ctx, ticketId, op) {
@@ -405,12 +407,11 @@ async function onSettled(ctx, p) {
   const op = await getState(ctx, `op:${tid}`);
   if (!op) return { status: 'handled', summary: 'settlement matched no stored operation (R10)' };
   if (op.status === 'settled') return { status: 'handled', summary: 'settlement already recorded; no further effect (R10)' };
-  const wasReplied = op.replied;
   op.status = 'settled';
+  op.replied = false;
   await ctx.state.set(`op:${tid}`, op);
   await ctx.state.set(`orderop:${op.order_id}`, { ticket_id: tid, status: 'settled', asked: op.asked, cents: op.cents });
-  if (!wasReplied) return finish(ctx, op);
-  return { status: 'handled', summary: `settlement recorded for ticket ${tid}; accepted reply already sent, no second reply (R10)` };
+  return finish(ctx, op);
 }
 
 async function onSchedule(ctx, kind) {

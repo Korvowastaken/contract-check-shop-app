@@ -1,12 +1,9 @@
-# Round notes (mold v7, order check-order-1)
-- Rewrote app/logic.mjs for mold v7 (card refunds only, no approvals, no store credit, no team-chat posts).
-- R1/R3: refund amount from text (code first, ctx.read tie-break); "full refund" = paid amount; other currency -> staff.
-- R2: order must positively match the ticket customer (id or email) via payments_get; else staff, payment untouched.
-- R4: min(requested, remaining, paid - refunded) - refund_fee; <= no_refund_amount -> no refund, customer told.
-- R5/R7: op persisted before payments_refund (key refund:<ticket>); per-order lock; unresolved op blocks the order.
-- Uncertain refund: attempts = 1 + retries param (0), then unresolved + staff record. exceeds_remaining -> staff.
-- R10: refund.settled matched by reference/key or order+amount; unmatched recorded; no second reply.
-- R11: hand-offs are durable state records (handoff:*), no destination. Replies carry no rule line (cite_rules false).
-- approval.decided and schedule.* only recorded (handled). Tests: tests/logic.test.mjs (6).
-- Open: refund_fee/no_refund_amount read as cents; refund_window format unknown (number = days since ticket created).
-- Open: settlement payload fields and order-owner field names are guesses.
+# Round notes (mold v9, order check-order-1)
+- Adapted logic.mjs to v9 params: minimum_refund_amount, amount_paid/remaining cap percents (floor), transient_retry_limit (attempts = 1 + limit), refund_eligibility_window (null = none).
+- Dropped v7 fee/no_refund_amount/credit handoff; remaining from payments_get already counts credits.
+- R16: store-credit wording in text -> staff hand-off record, no refund.
+- R15: after accepted refund reply + status pending; refund.settled sends update + solved (once, keyed).
+- Summaries cite v9 rule ids (R2, R4, R9, R10, R13-R17).
+- Open: no helpdesk_note tool exists in this world, so internal notes are state records only.
+- Open: settlement payload fields and order-owner field names are guesses; refund_eligibility_window unit/format unknown.
+- Tests: tests/logic.test.mjs (6 pass; run the file directly).
