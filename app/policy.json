@@ -1,19 +1,18 @@
 {
-  "mold_version": 10,
+  "mold_version": 11,
   "parameters": {
-    "minimum_refund_amount": 1,
-    "amount_paid_cap_percent": 100,
-    "remaining_balance_cap_percent": 100,
-    "refund_approval_limit": null,
-    "refund_eligibility_window": null,
-    "minor_units_per_major_unit": null,
-    "transient_retry_limit": 1,
-    "refund_notification_channel": "#approvals"
+    "refund_paid_cap_percent": 100,
+    "minimum_refund_minor": 1,
+    "refund_fee_minor": 0,
+    "refund_deadline_days": null,
+    "approval_limit_minor": null,
+    "max_transient_attempts": 3
   },
   "guard": {
     "approval_limit": null,
     "money_tools": {
-      "payments_refund": "amount"
+      "payments_refund": "amount",
+      "payments_issue_credit": "amount"
     }
   },
   "money_unit": "cents",
@@ -21,11 +20,11 @@
     "limit": null,
     "inclusive_limit_needs_approval": false,
     "channel": null,
-    "request_tool": null,
+    "request_tool": "teamchat_request_approval",
     "decision_kind": "approval.decided"
   },
   "replies": {
-    "style": "Concise, polite and factual. State the actual refund amount, current status and any information the customer needs to provide. Avoid unsupported promises about settlement timing.",
+    "style": "Clear, concise, professional and helpful. State the actual refund outcome, amount when known, destination, settlement status and required next action in plain language.",
     "sign_off": null,
     "cite_rules": false
   }
