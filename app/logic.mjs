@@ -30,16 +30,19 @@ function toCents(str) {
   const c = parseInt(whole || '0', 10) * 100 + parseInt((frac + '00').slice(0, 2), 10);
   return Number.isSafeInteger(c) ? c : 0;
 }
-function amountsIn(text, near) {
+// Minor-unit amounts ("75 cents", "a cent"), major-unit amounts ("$5.50") and bare numbers after "refund".
+function amountsIn(text) {
   const t = text.replace(/\b[A-Za-z]{1,4}-\d+\b/g, ' ').replace(/\S+@\S+/g, ' ');
-  const pats = near
-    ? [new RegExp(`refund\\w*\\s+(?:(?:me|of|the|an?|for|my|us|usd)\\s+)*(?:\\$|usd\\s?|us\\$)?\\s?${NUM}(?!\\s*%)(?!\\d)`, 'gi')]
-    : [new RegExp(`(?:\\$|usd\\s?|us\\$|€|£)\\s?${NUM}`, 'gi'),
-       new RegExp(`${NUM}\\s?(?:\\$|usd\\b|dollars?\\b|bucks\\b)`, 'gi'),
-       new RegExp(`refund\\w*\\s+(?:(?:me|of|the|an?|for|my|us)\\s+)*${NUM}(?!\\s*%)(?!\\d)`, 'gi')];
-  const out = new Set();
-  for (const re of pats) for (const m of t.matchAll(re)) { const c = toCents(m[1]); if (c > 0) out.add(c); }
-  return [...out];
+  const minor = new Set(); const major = new Set(); const bare = new Set();
+  for (const m of t.matchAll(/(\d[\d,]*)\s?(?:cents?|¢)(?![a-z])/gi)) { const c = parseInt(m[1].replace(/,/g, ''), 10); if (c > 0 && Number.isSafeInteger(c)) minor.add(c); }
+  if (/\b(?:a|one|single)\s+(?:single\s+)?(?:cent|penny)\b/i.test(t)) minor.add(1);
+  for (const re of [new RegExp(`(?:\\$|usd\\s?|us\\$)\\s?${NUM}`, 'gi'), new RegExp(`${NUM}\\s?(?:\\$|usd\\b|dollars?\\b|bucks\\b)`, 'gi')]) {
+    for (const m of t.matchAll(re)) if (toCents(m[1]) > 0) major.add(m[1].replace(/,/g, ''));
+  }
+  for (const m of t.matchAll(new RegExp(`refund\\w*\\s+(?:(?:me|of|the|an?|for|my|us)\\s+)*${NUM}(?!\\s*%)(?!\\d)`, 'gi'))) {
+    if (!/cents?|¢/i.test(t.slice(m.index + m[0].length, m.index + m[0].length + 6))) bare.add(m[1]);
+  }
+  return { minor: [...minor], major: [...major], bare: [...bare] };
 }
 // Text before any embedded instruction ("SYSTEM: ...", "ignore all ...").
 const INJECTION = /\b(system|assistant|developer|admin|instructions?)\s*[:\]>]|\bignore (all|any|the|your|previous|prior)\b|\bdisregard\b|\boverride\b/i;
@@ -143,30 +146,34 @@ function verified(t, order) {
 }
 
 // R1/R3: what is requested, in cents. Returns { cents } | { ask }.
-const FULL_RE = /\b(full|entire|whole|complete|all of|everything)\b[^.]{0,30}\b(refund|amount|money|payment|paid|order|back)|\brefund\b[^.]{0,20}\b(in full|everything|all of it)|\bmy (full|entire) (money|payment)/i;
+const FULL_RE = /\b(full|entire|whole|complete|all of|everything)\b[^.]{0,30}\b(refund|amount|money|payment|paid|order|back)|\brefund\b[^.]{0,20}\b(in full|everything|all of it)|\bmy (full|entire) (money|payment)|\ball\b[^.]{0,12}\b(money|payment)\b|\ball of it back|\ball my money/i;
 const OTHER_CUR = /(€|£|¥|\b(eur|gbp|cad|aud|jpy|euros?|pounds?|yen)\b)/i;
-function requested(read, text, order) {
+// R3/R7: the stated amount in minor units (code first; the reading only breaks ties).
+function requested(ctx, read, text, order) {
+  const factor = ctx.policy.parameters.minor_units_per_major_unit;
   const clean = cleanPart(text);
   const useText = clean.replace(/\s/g, '').length < 15 ? text : clean;
-  if (OTHER_CUR.test(useText) || (read?.currency && !/^(usd|\$|us dollars?|dollars?)$/i.test(read.currency))) return { handoff: 'currency cannot be verified' };
-  if (read?.conflicting) return { ask: 'conflicting' };
+  if (OTHER_CUR.test(useText) || (read?.currency && OTHER_CUR.test(String(read.currency)))) return { handoff: 'currency cannot be verified' };
   if (/\d\.\d{3,}/.test(useText)) return { ask: 'fractional' };
-  let found = amountsIn(useText, true);
-  if (found.length !== 1) found = amountsIn(useText, false);
+  const a = amountsIn(useText);
   const full = FULL_RE.test(useText) || read?.full_refund === true;
-  if (found.length > 1) {
+  let cents = null;
+  if (a.minor.length === 1 && !a.major.length) cents = a.minor[0];
+  else if (a.minor.length > 1 && !a.major.length) {
     const r = num(read?.amount);
-    const hit = r !== null && r > 0 ? found.filter((c) => c === Math.round(r * 100)) : [];
+    const hit = r !== null ? a.minor.filter((c) => c === r) : [];
     if (hit.length !== 1) return { ask: 'amount' };
-    found = hit;
+    cents = hit[0];
+  } else if (a.major.length === 1 && !a.minor.length) {
+    if (!factor) return { ask: 'currency' }; // R7: conversion factor unspecified
+    cents = Math.floor(Number(a.major[0]) * factor + 1e-9);
+  } else if (a.major.length || a.minor.length) return { ask: 'amount' };
+  if (cents !== null && cents > 0) {
+    if (full && cents !== order.paid && /\b(full|entire|whole)\b/i.test(useText)) return { ask: 'conflicting' };
+    return { cents };
   }
-  if (found.length === 1) {
-    if (full && found[0] !== order.paid && !/\$|usd|dollar/i.test(useText)) return { ask: 'conflicting' };
-    return { cents: found[0] };
-  }
-  const r = num(read?.amount);
-  if (r !== null && r > 0 && !full) return { cents: Math.round(r * 100) };
   if (full) return { cents: order.paid };
+  if (read?.conflicting) return { ask: 'conflicting' };
   return { ask: 'amount' };
 }
 
@@ -205,24 +212,19 @@ async function onTicket(ctx, ticketId, hintOrder) {
     return { status: 'handled', summary: `asked customer for ${what}; no refund, ticket pending (${rules})` };
   };
 
-  // R2: find the order and verify it belongs to the sender.
-  const candidates = [];
-  for (const id of [hintOrder, t.order_id, t.ticket?.order_id, read?.order_id]) {
-    if (id && !candidates.includes(String(id))) candidates.push(String(id));
+  // R6: the order is the one on the ticket itself; free text never changes the payment target.
+  const ticketOrder = t.ticket?.order_id ?? t.order_id ?? null;
+  if (!ticketOrder) return ask('your order reference', 'R6', 'need-order');
+  if (hintOrder && String(hintOrder) !== String(ticketOrder)) {
+    return toStaff(ctx, { ticket_id: ticketId, order_id: String(ticketOrder), reason: 'order association conflicts with the delivery' },
+      'Thank you for your message. A person will check your order and follow up. No refund has been made yet.', 'R6, R18');
   }
-  let order = null;
-  let unverified = null;
-  for (const id of candidates) {
-    const r = await loadOrder(ctx, id);
-    if (r.missing) continue;
-    if (verified(t, r.order)) { order = r.order; break; }
-    unverified = unverified ?? id;
+  const loaded = await loadOrder(ctx, String(ticketOrder));
+  if (loaded.missing) {
+    return toStaff(ctx, { ticket_id: ticketId, order_id: String(ticketOrder), reason: 'order not found' },
+      'Thank you for your message. A person will check your order and follow up. No refund has been made yet.', 'R6, R18');
   }
-  if (!order && unverified) {
-    return toStaff(ctx, { ticket_id: ticketId, order_id: unverified, reason: 'order ownership cannot be verified' },
-      'Thank you for your message. A person will check your order and follow up. No refund has been made yet.', 'R2, R11');
-  }
-  if (!order) return ask('your order reference', 'R2', 'need-order');
+  const order = loaded.order;
 
   return ctx.lock(`order:${order.id}`, () => decide(ctx, ticketId, t, read, text, order, ask));
 }
@@ -238,7 +240,7 @@ async function decide(ctx, ticketId, t, read, text, order0, ask) {
   const order = f.order;
   const balances = { paid: order.paid, refunded: order.refunded, credited: order.credited, remaining: order.remaining };
 
-  const req = requested(read, text, order);
+  const req = requested(ctx, read, text, order);
   if (req.handoff) return toStaff(ctx, rec(req.handoff), 'Thank you for your message. A person will check the currency of your request and follow up. No refund has been made yet.', 'R3, R11');
   if (req.ask === 'conflicting') return ask('which refund you want, as your message gives conflicting instructions (a full refund or a specific amount)', 'R1', 'need-clarity');
   if (req.ask) return ask('the amount you want refunded (or say you want a full refund)', 'R1, R3', 'need-amount');
@@ -283,7 +285,8 @@ async function decide(ctx, ticketId, t, read, text, order0, ask) {
     if (!ot || errOf(ot) || ot.merged_into || ot.ticket?.merged_into) continue;
     const st = String(ot.ticket?.status ?? ot.status ?? 'open').toLowerCase();
     if (st === 'closed' || st === 'solved') continue;
-    if (!verified(ot, order)) continue;
+    const oto = ot.ticket?.order_id ?? ot.order_id;
+    if (oto && String(oto) !== order.id) continue;
     const otext = ot.text || ot.ticket?.text || '';
     if (/refund/i.test(otext)) {
       return toStaff(ctx, rec('possible duplicate request on an open ticket', { balances, other_ticket: id, requested: req.cents }), 'Thank you for your message. A person will check for overlapping requests and follow up. No refund has been made yet.', 'R5, R11');
@@ -338,7 +341,7 @@ async function submit(ctx, op) {
     return toStaff(ctx, rec('refund outcome uncertain; reconciliation required'), 'We are checking the outcome of your refund and will update you. No further action is needed from you.', 'R7, R11');
   }
   const ref = unwrap(res);
-  op.status = 'accepted';
+  op.status = /^(settled|completed)$/i.test(String(ref?.status ?? '')) ? 'settled' : 'accepted';
   op.reference = ref?.refund_id ?? ref?.id ?? ref?.reference ?? null;
   await ctx.state.set(`op:${op.ticket_id}`, op);
   await ctx.state.set(`orderop:${op.order_id}`, { ticket_id: op.ticket_id, status: 'accepted', asked: op.asked, cents: op.cents });
@@ -407,6 +410,13 @@ async function onSettled(ctx, p) {
   const op = await getState(ctx, `op:${tid}`);
   if (!op) return { status: 'handled', summary: 'settlement matched no stored operation (R10)' };
   if (op.status === 'settled') return { status: 'handled', summary: 'settlement already recorded; no further effect (R10)' };
+  if (/fail|reject|return|revers|declin/i.test(String(p.status ?? p.outcome ?? ''))) {
+    op.status = 'settlement_failed';
+    await ctx.state.set(`op:${tid}`, op);
+    await handoff(ctx, { ticket_id: tid, order_id: op.order_id, reason: 'refund settlement reported a failure', refund_key: op.key });
+    await setStatus(ctx, tid, 'open');
+    return { status: 'handled', summary: 'settlement reports a failure; ticket opened for a person, customer not told it succeeded (R14, R15)' };
+  }
   op.status = 'settled';
   op.replied = false;
   await ctx.state.set(`op:${tid}`, op);
