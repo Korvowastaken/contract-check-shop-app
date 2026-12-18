@@ -241,22 +241,15 @@ async function execute(ctx, op, round) {
   await ctx.state.set(`op:${op.order_id}:${id}`, op);
   if (op.refund_id) await ctx.state.set(`refund:${op.refund_id}`, { ticket_id: id, order_id: op.order_id, cents: op.cents });
   await ctx.state.set(`order-line:${op.order_id}:order`, { ticket_id: id, refund_id: op.refund_id });
-  const posted = await postRefund(ctx, op, key);
-  const out = await resume(ctx, id, op);
-  if (!posted) { // R25: unresolved post keeps the canonical ticket pending; refund and reply stand
-    await ctx.state.set(`review:${id}`, { reason: 'refund channel post outstanding', refund_id: op.refund_id, order_id: op.order_id });
-    await status(ctx, id, 'pending', 'post-open');
-    return { status: out.status, summary: `${out.summary}; refund channel post unresolved, kept outstanding, ticket pending for human review ()` };
-  }
-  return out;
+  return resume(ctx, id, op);
 }
 
 // R24/R25: informational post of an accepted refund, recorded before sending, same key on retry.
-async function postRefund(ctx, op, opKey) {
-  const channel = ctx.policy.parameters.refund_post_channel;
-  if (!channel) return true;
-  const key = `post:${opKey}`;
-  const rec = (await ctx.state.get(key)) || { channel, key, text: `Refund initiated for ticket ${op.ticket_id}: ${ctx.money.fmt(op.cents)} on order ${op.order_id}, status ${op.status}.`, sent: false };
+async function postRefund(ctx, op) {
+  const channel = ctx.policy.parameters.refund_notification_channel;
+  if (!channel || op.status === 'uncertain' || op.status === 'failed') return true;
+  const key = `post:${op.order_id}:${op.ticket_id}:${channel}`; // R17: one post per refund operation and channel
+  const rec = (await ctx.state.get(key)) || { channel, key, text: `Refund ${op.status === 'settled' ? 'settled' : 'initiated (pending settlement)'} for ticket ${op.ticket_id}: ${op.cents} minor currency units on order ${op.order_id}.`, sent: false };
   if (rec.sent) return true;
   await ctx.state.set(key, rec);
   try {
@@ -270,6 +263,16 @@ async function postRefund(ctx, op, opKey) {
 const note = (ctx, id, key, text) => ctx.state.set(`note:${id}:${key}`, { ticket_id: id, text });
 
 async function resume(ctx, id, op) {
+  const posted = await postRefund(ctx, op); // R15-R17: independent of refund and reply
+  const out = await resume0(ctx, id, op);
+  if (!posted) {
+    await ctx.state.set(`review:${id}`, { reason: 'refund channel post outstanding', refund_id: op.refund_id, order_id: op.order_id });
+    await status(ctx, id, 'pending', 'post-open');
+    return { status: out.status, summary: `${out.summary}; refund channel post unresolved, kept outstanding, ticket pending for human review (R15, R17)` };
+  }
+  return { status: out.status, summary: `${out.summary} (R15)` };
+}
+async function resume0(ctx, id, op) {
   if (op.status === 'uncertain' || op.status === 'failed') return { status: 'handled', summary: 'earlier refund outcome uncertain; kept for review, nothing repeated (R8, R12)' };
   const amt = ctx.money.fmt(op.cents);
   const lower = op.requested != null && op.cents < op.requested ? ` This is less than the ${ctx.money.fmt(op.requested)} you asked for because a refund cannot exceed what you paid or what remains refundable on the order.` : '';
@@ -307,9 +310,10 @@ async function onSettled(delivery, ctx) {
   op.status = 'settled'; await ctx.state.set(`op:${link.order_id}:${link.ticket_id}`, op);
   const tid = link.ticket_id;
   await note(ctx, tid, 'settled', `Refund ${op.refund_id || refundId} of ${ctx.money.fmt(op.cents)} on order ${op.order_id} settled (R11).`);
+  const posted = await postRefund(ctx, op);
   const ok = await reply(ctx, tid, 'settled', `Your refund of ${ctx.money.fmt(op.cents)} for order ${op.order_id} has now settled on your original payment card.`);
   const first = await ctx.state.get(`outbox:reply:${tid}:outcome`);
-  if (!ok || (first && !first.sent)) {
+  if (!ok || !posted || (first && !first.sent)) {
     await ctx.state.set(`review:${tid}`, { reason: 'settlement or initial reply outstanding', refund_id: op.refund_id });
     await status(ctx, tid, 'pending', 'settle-open');
     return { status: 'handled', summary: 'settlement recorded; a customer reply is still outstanding, kept open for human review (R11, R12, R13)' };

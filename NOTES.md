@@ -1,11 +1,8 @@
-# Round notes (mold v13, check-order-1)
-- Review, clarification and hand-off cases now leave the ticket `pending` (R12), never `open`.
-- R5: inconsistent balances (remaining != paid-refunded-credited, or customer mismatch) go to review, no refund.
-- R5: exhausted balance is checked before reading the amount; closes solved with an explanation.
-- FULL wording now also covers "money back", "whatever's left", "what's left".
-- R6: refunds run under an order-level lock; a timeout/unknown outcome stores `unresolved:<order>`, later tickets on that order go to review.
-- R8: permanent refusals (403 etc.) say no money moved and go to review, pending; unknown outcomes say it may still be processing.
-- Removed obsolete team-chat post test (no refund_post_channel in v13).
-- Open: no helpdesk note tool, notes are state records (note:<ticket>:*); refund.settled field names guessed.
-- Open: `unresolved:<order>` is never cleared automatically; a person must resolve it.
-- Tests: node --test tests/logic.test.mjs (all pass).
+# Round notes (mold v14, check-change-1)
+- R15-R17: every initiated refund is posted via teamchat_post to refund_notification_channel (#approvals), any amount.
+- Post key `post:<order>:<ticket>:<channel>`; record persisted before sending; text has order, ticket, minor units, status.
+- Post is retried on resume (re-sent ticket) and on refund.settled; failure keeps ticket pending, refund/reply untouched.
+- Old refund_post_channel code replaced; the rest unchanged (R12: review cases pending).
+- Open: no helpdesk note tool (notes are state records); refund.settled field names guessed.
+- Open: `unresolved:<order>` never cleared automatically.
+- Tests: node --test tests/logic.test.mjs

@@ -146,3 +146,12 @@ test('timeout leaves an unresolved refund; second ticket on the order goes to re
   assert.equal(of(w, 'helpdesk_set_status').filter((e) => e.args.status === 'pending').length >= 2, true);
   assert.equal(of(w, 'helpdesk_set_status').some((e) => e.args.status === 'solved'), false);
 });
+
+test('every refund is posted once in #approvals (R15-R17)', async () => {
+  const w = mk('Refund $10 please', pay);
+  await run(w, [tk, { ...tk, request_id: 'again' }, st]);
+  const posts = of(w, 'teamchat_post');
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].args.channel.replace('#', ''), 'approvals');
+  assert.match(posts[0].args.text, /O-1/);
+});

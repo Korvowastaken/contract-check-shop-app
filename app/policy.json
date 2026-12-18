@@ -1,12 +1,13 @@
 {
-  "mold_version": 13,
+  "mold_version": 14,
   "parameters": {
     "minimum_refund_amount": 1,
     "zero_amount": 0,
     "refund_cap_basis": "min(paid, remaining)",
     "refund_request_age_limit": null,
     "approval_limit": null,
-    "approval_channel": null
+    "approval_channel": null,
+    "refund_notification_channel": "#approvals"
   },
   "guard": {
     "approval_limit": null,
