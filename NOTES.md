@@ -1,9 +1,11 @@
 # Round notes (mold v9, order check-order-1)
-- R6: an order id in the customer text that differs from the ticket's own order (or the delivery's) -> staff hand-off, no refund, ticket open. Text never changes the payment target.
-- R16: any credit / shop-account / voucher request (not "credit card") -> staff hand-off, ticket open, no refund. ctx.read adds wants_store_credit.
-- R11: "$21.50 (2150 cents)" now reads as 2150 (one minor amount that agrees with the major one). A second ticket on the same order with a different amount is a separate request, not a duplicate; same amount -> staff.
-- Settlement matching: refund_id first, then order + amount over the new orderlist:<order> state; dedupe by event_id.
-- R12/R15: every staff hand-off sets the ticket to open (was pending). Retries: attempts = 1 + transient_retry_limit with the same key.
-- Open: no helpdesk_note tool, so internal notes are state records only (op:<ticket>, refundref:<id>).
-- Open: settlement payload field names guessed; refund_eligibility_window unit unknown (null now).
-- Tests: tests/logic.test.mjs, tests/rules.test.mjs (run `node --test tests/*.test.mjs`; 11 pass).
+- R3: full-refund wording widened ("the rest of what I paid", "everything I paid", "all the money"); capped by R2/R4.
+- R4: exhausted balance (remaining < minimum_refund_amount) is checked before the amount is read: explain, no money, solved. "one more cent"/"1 extra cent" now read as 1 cent.
+- R13: reply says "initiated ... to your original payment card", explains a reduced amount; uncertain outcome says "remains under review".
+- R12: attempts = 1 + transient_retry_limit with the same key, then staff hand-off, ticket open (tested with two 503s).
+- Summaries now use mold v9 rule ids (R10/R12/R14/R15/R18 ...), were v7 ids.
+- R6/R16/R11/R10 behaviour unchanged from last round (other order in text, store credit, duplicates -> staff, ticket open).
+- Settlement matching: refund_id, then order+amount over orderlist:<order>; dedupe by event_id; solved on settlement.
+- Open: no helpdesk_note tool in this world, so internal notes are state records (op:<ticket>, refundref:<id>) only.
+- Open: refund.settled field names guessed; refund_eligibility_window unit/value null (no window applied).
+- Tests: tests/*.test.mjs (run `node --test tests/*.test.mjs`; 15 pass; round.test.mjs covers T-301/404/513/731).
