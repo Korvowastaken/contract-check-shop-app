@@ -4,7 +4,11 @@ import { route } from '../kit/flow.mjs';
 const unwrap = (r) => { let x = r; for (let i = 0; i < 3 && x && typeof x === 'object'; i++) { if (x.response && typeof x.response === 'object') x = x.response; else if (x.data && typeof x.data === 'object') x = x.data; else break; } return x; };
 const num = (x) => (typeof x === 'number' && Number.isFinite(x) ? x : null);
 const HANDOFF = /\b(injur\w*|burn(?:s|ed|t)?|hurt|hospital|safety|unsafe|legal|lawyer|attorney|sue|lawsuit|dispute\w*|fraud\w*|chargeback|stolen)\b/i;
-const CREDIT = /\bstore[- ]credit\b|\bin-store credit\b|\bgift card\b|\bvoucher\b/i;
+const CREDIT = /\bstore[- ]credit\b|\bin-store credit\b|\bgift card\b|\bvoucher\b|\b(?:shop|store|site|account|wallet)\s+(?:balance|account|credit|wallet)\b|\b(?:credit|balance|funds)\s+(?:on|to|in|for)\s+(?:my|the)\s+(?:shop|store|account|wallet)\b|\bcredit (?:my|the) account\b|\b(?:on|to) my (?:shop |store )?(?:account|balance)\b|\bspend (?:it |that |this )?(?:on|in|at|next|later|during)\b|\bnext (?:order|purchase|time)\b/i;
+const CREDIT_HINT = /\b(account|balance|credit|spend|wallet|next (?:order|time|purchase)|future)\b/i;
+const CARD = /\b(card|refund(?:ed)? to|original payment)\b/i;
+const PAST = /\b(thanks? for|thank you for|received|already|was refunded|you (?:refunded|sent|gave|issued)|got (?:the|my)|earlier|previous(?:ly)?)\b/i;
+const ASKS = /\?|\b(could|can|would|may|please|want|need|like|another|additional|extra|separate|also|more)\b/i;
 const FULL = /\b(full|entire|whole|all (?:of )?(?:my|the) money|everything|the rest|remaining|all of it|total)\b/i;
 
 const DISPUTED = /\b(?:isn'?t|is not|not|wasn'?t|was not)\s+(?:mine|my order|my purchase|my account)\b|\b(?:someone|somebody) else'?s?\b|\bbelongs? to (?:someone|somebody|another)\b|\b(?:don'?t|do not|didn'?t|did not) (?:recogni[sz]e|make|place)\b|\bwrong order\b|\bnot (?:the )?(?:right|correct) order\b/i;
@@ -26,6 +30,24 @@ function amountsIn(text) {
   for (const m of t.matchAll(/(\d[\d,]*)\s?(?:cents?|¢)\b/gi)) out.add(parseInt(m[1].replace(/,/g, ''), 10));
   if (/\b(?:a|one|1)\s+(?:more\s+|extra\s+)?(?:cent|penny)\b/i.test(t)) out.add(1);
   return done();
+}
+// R4/R9: amounts the customer asks for now; amounts of already-granted refunds ("thanks for the $37.50") are skipped.
+function requestedAmounts(text) {
+  const parts = text.split(/\n+/).flatMap((l) => l.split(/(?<=[.!?])\s+/));
+  const keep = parts.filter((x) => !(PAST.test(x) && !ASKS.test(x)));
+  const a = amountsIn(keep.join(' '));
+  return a.length ? a : amountsIn(text);
+}
+// Fraction of paid (or of the remaining balance), rounded down (R4, R5).
+function fractionOf(text) {
+  const words = { half: [1, 2], 'a third': [1, 3], 'one third': [1, 3], 'a quarter': [1, 4], 'one quarter': [1, 4], 'two thirds': [2, 3], 'three quarters': [3, 4] };
+  let f = null;
+  const w = text.match(/\b(half|a third|one third|a quarter|one quarter|two thirds|three quarters)\s+of\b/i);
+  if (w) f = words[w[1].toLowerCase()];
+  const p = text.match(/\b(\d{1,3})\s?(?:%|percent)\s+of\b/i);
+  if (!f && p && +p[1] > 0 && +p[1] <= 100) f = [+p[1], 100];
+  if (!f) return null;
+  return { f, base: /\b(remaining|balance|left)\b/i.test(text.slice(text.search(/\bof\b/i))) ? 'remaining' : 'paid' };
 }
 const orderIdInText = (text) => (text.match(/\b(O-\d+)\b/i) || [])[1]?.toUpperCase() || null;
 
@@ -70,7 +92,12 @@ async function onTicket(delivery, ctx) {
 
     // Hand-off first (R21, R13)
     if (HANDOFF.test(text)) return review(ctx, id, 'handoff', 'Thank you for writing in. Your message raises a matter that a member of our team needs to handle personally, so we have passed it on and will follow up. No refund has been issued yet.', `separate claim or dispute, handed to a person, ticket open (R21, R22)`);
-    if (CREDIT.test(text)) return review(ctx, id, 'handoff', 'Thank you for writing in. Store credit requests need a review by our team, so we have passed your request on. No refund has been issued yet.', 'explicit store-credit request handed to a person (R13, R22)');
+    let wantsCredit = CREDIT.test(text);
+    if (!wantsCredit && CREDIT_HINT.test(text) && !CARD.test(text)) {
+      const r = await ctx.read({ text, schema: { type: 'object', properties: { remedy: { type: 'string', enum: ['card_refund', 'store_credit', 'unknown'] } } }, instructions: 'Which remedy does the customer ask for: money back to their card, or store credit / shop balance?' }).catch(() => null);
+      wantsCredit = r?.remedy === 'store_credit';
+    }
+    if (wantsCredit) return review(ctx, id, 'handoff', 'Thank you for writing in. Store credit requests need a review by our team, so we have passed your request on. No refund has been issued yet.', 'explicit store-credit request handed to a person (R13, R22)');
 
     // Order association (R3): disputed or contradictory association goes to a person before any money moves
     const linked = delivery.payload?.order_id || tk.order_id || null;
@@ -110,10 +137,13 @@ async function onTicket(delivery, ctx) {
       return Math.max(0, Math.min(paidCap, x.remaining ?? paidCap));
     };
     let want = null, full = false;
-    const amts = amountsIn(text);
-    if (amts.length === 1) want = amts[0];
+    const amts = requestedAmounts(text);
+    const frac = amts.length ? null : fractionOf(text);
+    if (frac) want = Math.floor(((frac.base === 'remaining' ? (b.remaining ?? avail(b)) : b.paid) * frac.f[0]) / frac.f[1]);
+    else if (amts.length === 1) want = amts[0];
     else if (amts.length > 1 && !FULL.test(text)) return finishWith(ctx, id, 'clarify', 'pending', 'Thank you for writing in. Your message mentions more than one amount. Could you tell us exactly how much you would like refunded to your card?', 'ambiguous amount, asked customer (R4, R5)');
     if (want === null && FULL.test(text)) full = true;
+    if (want !== null && want < 1) want = null;
     if (want === null && !full) {
       const r = await ctx.read({ text, schema: { type: 'object', properties: { wants_full_refund: { type: 'boolean' } } }, instructions: 'Does the customer clearly ask for a full refund / all their money back? Only report what they say.' }).catch(() => null);
       if (r?.wants_full_refund === true) full = true;
@@ -144,7 +174,7 @@ async function findDuplicate(ctx, id, orderId, customerId, text) {
     for (const q of [orderId, customerId].filter(Boolean)) for (const x of unwrap(await ctx.call('helpdesk_search', { query: q }))?.ticket_ids || []) ids.add(x);
   } catch (e) { return { error: String(e?.message ?? e) }; }
   ids.delete(id);
-  const mine = amountsIn(text).join(',');
+  const mine = requestedAmounts(text).join(',');
   const norm = (x) => x.toLowerCase().replace(/\s+/g, ' ').trim();
   let ambiguous = null;
   for (const other of ids) {

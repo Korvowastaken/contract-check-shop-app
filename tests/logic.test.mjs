@@ -94,3 +94,29 @@ test('reply failing 3 times keeps refund, ticket open for review', async () => {
   assert.equal(of(w, 'payments_refund').length, 1);
   assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'open');
 });
+
+test('separate additional request is paid against the remaining balance (R9)', async () => {
+  const tickets = {
+    'T-725': T('T-725', 'Thanks for the $37.50 back for the broken mug. The lamp shade was cracked when it arrived too. Could I get another $12.45 back just for the shade?', 'O-725'),
+    'T-724': { ...T('T-724', 'The mug arrived with the handle broken. Can I get $37.50 back for it?', 'O-725'), ticket: { customer_id: 'C-9', order_id: 'O-725', status: 'solved' } },
+  };
+  const w = multi(tickets, { paid: 7000, refunded: 3750, credited: 0, remaining: 3250 }, { payments_refund: () => ({ refund_id: 'RF-725', status: 'pending' }) });
+  await run(w, [tc('T-725', 'O-725'), { kind: 'refund.settled', virtual_now: '2026-12-19T09:00:00Z', payload: { refund_id: 'RF-725', order_id: 'O-725', amount: 1245 } }]);
+  assert.equal(of(w, 'payments_refund')[0].args.amount, 1245);
+  assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'solved');
+});
+test('store credit wording (shop balance / shop account) goes to a person, no money', async () => {
+  for (const t of ['Could you put $17.35 on my shop account to spend next time? Thanks!', 'Can you put $24.60 on my shop balance so I can spend it on my next order?']) {
+    const w = multi({ 'T-9': T('T-9', t) }, { paid: 8200, refunded: 0, credited: 0, remaining: 8200 });
+    await run(w, [tc('T-9')]);
+    assert.equal(of(w, 'payments_refund').length, 0);
+    assert.equal(of(w, 'payments_issue_credit').length, 0);
+    assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'open');
+  }
+});
+test('half of what I paid is computed without asking', async () => {
+  const w = multi({ 'T-9': T('T-9', 'Could I get half of what I originally paid back, please?') }, { paid: 8635, refunded: 0, credited: 0, remaining: 8635 });
+  await run(w, [tc('T-9')]);
+  assert.equal(of(w, 'payments_refund')[0].args.amount, 4317);
+  assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'pending');
+});
