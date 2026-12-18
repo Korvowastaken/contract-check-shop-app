@@ -1,20 +1,18 @@
 {
-  "mold_version": 7,
+  "mold_version": 9,
   "parameters": {
-    "spec_version": "1.0.0",
-    "amount_unit": "minor units",
-    "no_refund_amount": 0,
-    "refund_window": null,
-    "refund_fee": 0,
-    "approval_limit": null,
-    "refund_automatic_retries_after_uncertain_write": 0,
-    "reply_automatic_retries_after_uncertain_write": 0
+    "minimum_refund_amount": 1,
+    "amount_paid_cap_percent": 100,
+    "remaining_balance_cap_percent": 100,
+    "refund_approval_limit": null,
+    "refund_eligibility_window": null,
+    "minor_units_per_major_unit": null,
+    "transient_retry_limit": 1
   },
   "guard": {
     "approval_limit": null,
     "money_tools": {
-      "payments_refund": "amount",
-      "payments_issue_credit": "amount"
+      "payments_refund": "amount"
     }
   },
   "money_unit": "cents",
@@ -26,7 +24,7 @@
     "decision_kind": "approval.decided"
   },
   "replies": {
-    "style": "Brief, plain, and factual. State the actual amount and verified outcome, explain any balance cap, and ask for the specific information needed when the request is unclear.",
+    "style": "Concise, polite and factual. State the actual refund amount, current status and any information the customer needs to provide. Avoid unsupported promises about settlement timing.",
     "sign_off": null,
     "cite_rules": false
   }

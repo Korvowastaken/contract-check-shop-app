@@ -67,6 +67,14 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
           }
         }
       }
+      // A ticket already set to this status is not set again (a second identical status change counts as a second
+      // effect; Halden run 4 gate: solved at refund time and again at settlement).
+      if (tool.endsWith('set_status') && args?.ticket_id && args?.status) {
+        const lastKey = `laststatus:${args.ticket_id}`;
+        const last = q.kvGet.get(lastKey)?.v;
+        if (last && JSON.parse(last) === args.status) { note('effect.same_status_skipped', { tool, ticket: args.ticket_id, status: args.status }); return { ok: true, status: args.status, skipped: true }; }
+        opts = { ...opts, _lastStatusKey: lastKey };
+      }
       const prev = q.getEffect.get(opts.key);
       if (prev?.status === 'done') { note('effect.replayed', { tool, key: opts.key }); return JSON.parse(prev.result_json); }
       if (prev?.status === 'pending') {
@@ -113,6 +121,7 @@ export function createRuntime({ productId, version, policy, logic, world, stateD
           }
         }
         q.done.run('done', JSON.stringify(res ?? {}), new Date().toISOString(), opts.key);
+        if (opts._lastStatusKey) q.kvSet.run(opts._lastStatusKey, JSON.stringify(args.status));
         note('effect.done', { tool, key: opts.key, args: summarize(args) });
         if (opts.approvalRequest) {
           const id = res?.approval_id ?? res?.id ?? res?.approval?.id;
