@@ -59,8 +59,9 @@ const READ_SCHEMA = {
     currency: { type: ['string', 'null'], description: 'currency named in the message (USD, EUR, ...), or null if none' },
     conflicting: { type: 'boolean', description: 'the message gives conflicting instructions about what to refund' },
     order_id: { type: ['string', 'null'], description: 'order number written in the message, or null' },
+    wants_store_credit: { type: 'boolean', description: 'the customer asks for store credit / shop-account credit / a voucher instead of money back to the card' },
   },
-  required: ['asks_refund', 'full_refund', 'amount', 'currency', 'conflicting', 'order_id'],
+  required: ['asks_refund', 'full_refund', 'amount', 'currency', 'conflicting', 'order_id', 'wants_store_credit'],
 };
 
 const eff = (ctx, tool, args, key, extra = {}) => ctx.effect(tool, args, { key, ...extra });
@@ -104,7 +105,8 @@ async function tell(ctx, ticketId, key, text, status, rec = null) {
 
 async function toStaff(ctx, rec, customerText, rules) {
   await handoff(ctx, rec);
-  if (customerText) await tell(ctx, rec.ticket_id, `handoff-${slug(rec.reason)}`, customerText, 'pending', rec);
+  if (customerText) await tell(ctx, rec.ticket_id, `handoff-${slug(rec.reason)}`, customerText, 'open', rec); // R15: open = a person must act
+  else await setStatus(ctx, rec.ticket_id, 'open');
   return { status: 'handled', summary: `handed to staff: ${rec.reason}; money untouched (${rules})` };
 }
 
@@ -145,6 +147,24 @@ function verified(t, order) {
   return a.some((x) => b.includes(x));
 }
 
+// R16: a request for store credit / shop-account credit goes to a person.
+function wantsCredit(text, read) {
+  const t = cleanPart(text).replace(/credit[- ]?cards?/gi, ' ');
+  if (/\b(no|not|don'?t want|rather than|instead of|without)\s+(any\s+)?(store\s+|shop\s+)?credit/i.test(t)) return false;
+  return read?.wants_store_credit === true ||
+    /\b(store|shop|account)\s+credit\b|\bcredit\b|\b(shop|store) account\b|\bon account\b|gift ?card|voucher/i.test(t);
+}
+// R6: order ids named in the text that differ from the ticket's own order.
+function otherOrders(text, read, ticketOrder) {
+  const prefix = String(ticketOrder).match(/^([A-Za-z]+)-/)?.[1] ?? 'O';
+  const re = new RegExp(`\\b${prefix}-[A-Za-z0-9]+\\b`, 'gi');
+  const found = new Set((cleanPart(text).match(re) || []).map((x) => x.toUpperCase()));
+  const r = typeof read?.order_id === 'string' ? read.order_id.trim().toUpperCase() : '';
+  if (r && new RegExp(`^${prefix}-[A-Za-z0-9]+$`, 'i').test(r)) found.add(r);
+  found.delete(String(ticketOrder).toUpperCase());
+  return [...found];
+}
+
 // R1/R3: what is requested, in cents. Returns { cents } | { ask }.
 const FULL_RE = /\b(full|entire|whole|complete|all of|everything)\b[^.]{0,30}\b(refund|amount|money|payment|paid|order|back)|\brefund\b[^.]{0,20}\b(in full|everything|all of it)|\bmy (full|entire) (money|payment)|\ball\b[^.]{0,12}\b(money|payment)\b|\ball of it back|\ball my money/i;
 const OTHER_CUR = /(€|£|¥|\b(eur|gbp|cad|aud|jpy|euros?|pounds?|yen)\b)/i;
@@ -158,7 +178,9 @@ function requested(ctx, read, text, order) {
   const a = amountsIn(useText);
   const full = FULL_RE.test(useText) || read?.full_refund === true;
   let cents = null;
-  if (a.minor.length === 1 && !a.major.length) cents = a.minor[0];
+  // "$21.50 (2150 cents)": one explicit minor amount that every major amount agrees with (at 100 per unit if no factor).
+  const majorCents = a.major.map((m) => Math.floor(Number(m) * (factor || 100) + 1e-9));
+  if (a.minor.length === 1 && majorCents.every((c) => c === a.minor[0])) cents = a.minor[0];
   else if (a.minor.length > 1 && !a.major.length) {
     const r = num(read?.amount);
     const hit = r !== null ? a.minor.filter((c) => c === r) : [];
@@ -219,6 +241,15 @@ async function onTicket(ctx, ticketId, hintOrder) {
     return toStaff(ctx, { ticket_id: ticketId, order_id: String(ticketOrder), reason: 'order association conflicts with the delivery' },
       'Thank you for your message. A person will check your order and follow up. No refund has been made yet.', 'R6, R18');
   }
+  const others = otherOrders(text, read, ticketOrder);
+  if (others.length) {
+    return toStaff(ctx, { ticket_id: ticketId, order_id: String(ticketOrder), reason: `message names another order (${others.join(', ')})` },
+      'Thank you for your message. The order number in your message differs from the order on this ticket, so a person will verify it and follow up. No refund has been made yet.', 'R6, R15');
+  }
+  if (wantsCredit(text, read)) {
+    return toStaff(ctx, { ticket_id: ticketId, order_id: String(ticketOrder), reason: 'store credit requested' },
+      'Thank you for your message. Store credit needs review, so a person will look at your request and follow up. No refund has been made yet.', 'R16, R15');
+  }
   const loaded = await loadOrder(ctx, String(ticketOrder));
   if (loaded.missing) {
     return toStaff(ctx, { ticket_id: ticketId, order_id: String(ticketOrder), reason: 'order not found' },
@@ -261,11 +292,6 @@ async function decide(ctx, ticketId, t, read, text, order0, ask) {
       (order.remaining !== null && order.remaining < 0)) {
     return toStaff(ctx, rec('balances are inconsistent', { balances, requested: req.cents }), 'Thank you for your message. A person will check your order balance and follow up. No refund has been made yet.', 'R4, R11');
   }
-  // R16: store credit is never substituted; a request for it goes to a person.
-  if (/store[- ]credit|gift ?card|voucher/i.test(cleanPart(text)) && !/\bcard refund|original (payment|card)|to my card/i.test(text)) {
-    return toStaff(ctx, rec('store credit requested', { balances }), 'Thank you for your message. A person will review your request. No refund has been made yet.', 'R16');
-  }
-
   // R5: an unresolved or earlier operation on this order.
   const orderOp = await getState(ctx, `orderop:${order.id}`);
   if (orderOp && orderOp.ticket_id !== ticketId) {
@@ -288,7 +314,9 @@ async function decide(ctx, ticketId, t, read, text, order0, ask) {
     const oto = ot.ticket?.order_id ?? ot.order_id;
     if (oto && String(oto) !== order.id) continue;
     const otext = ot.text || ot.ticket?.text || '';
-    if (/refund/i.test(otext)) {
+    const oreq = requested(ctx, null, otext, order);
+    const distinct = oreq.cents !== undefined && oreq.cents !== req.cents; // a different amount is a separate genuine request (R10)
+    if (/refund|back|money/i.test(otext) && !distinct) {
       return toStaff(ctx, rec('possible duplicate request on an open ticket', { balances, other_ticket: id, requested: req.cents }), 'Thank you for your message. A person will check for overlapping requests and follow up. No refund has been made yet.', 'R5, R11');
     }
   }
@@ -309,6 +337,8 @@ async function decide(ctx, ticketId, t, read, text, order0, ask) {
   const op = { ticket_id: ticketId, order_id: order.id, key, cents, asked: req.cents, status: 'submitting', replied: false, balances };
   await ctx.state.set(`op:${ticketId}`, op);
   await ctx.state.set(`orderop:${order.id}`, { ticket_id: ticketId, status: 'submitting', asked: req.cents, cents });
+  const olist = (await getState(ctx, `orderlist:${order.id}`)) || [];
+  if (!olist.includes(ticketId)) { olist.push(ticketId); await ctx.state.set(`orderlist:${order.id}`, olist); }
   return submit(ctx, op);
 }
 
@@ -388,13 +418,25 @@ async function onApproval(ctx, p) {
 }
 
 async function onSettled(ctx, p) {
+  if (p.event_id) {
+    const k = `settle-seen:${p.event_id}`;
+    if (await getState(ctx, k)) return { status: 'handled', summary: 'duplicate settlement event ignored (R14)' };
+    await ctx.state.set(k, { at: nowIso(ctx) });
+  }
   const refs = [p.refund_id, p.reference, p.ref, p.id, p.idempotency_key, p.key].filter((x) => typeof x === 'string' && x);
   const ticketIds = new Set();
   for (const r of refs) { const tid = await getState(ctx, `refundref:${r}`); if (tid) ticketIds.add(tid); }
   if (!ticketIds.size && typeof p.order_id === 'string') {
-    const oo = await getState(ctx, `orderop:${p.order_id}`);
+    // R14: no reference match; correlate by order and amount among the order's unsettled operations.
     const amt = num(p.amount) === null ? null : ctx.money.fromWorld(p.amount);
-    if (oo && oo.status !== 'failed' && (amt === null || amt === oo.cents)) ticketIds.add(oo.ticket_id);
+    for (const tid of (await getState(ctx, `orderlist:${p.order_id}`)) || []) {
+      const o = await getState(ctx, `op:${tid}`);
+      if (o && o.status === 'accepted' && (amt === null || amt === o.cents)) ticketIds.add(tid);
+    }
+    if (!ticketIds.size) {
+      const oo = await getState(ctx, `orderop:${p.order_id}`);
+      if (oo && oo.status !== 'failed' && (amt === null || amt === oo.cents)) ticketIds.add(oo.ticket_id);
+    }
   }
   if (ticketIds.size !== 1) {
     const list = (await getState(ctx, 'unmatched')) || [];
