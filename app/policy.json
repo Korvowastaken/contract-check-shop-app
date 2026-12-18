@@ -1,5 +1,5 @@
 {
-  "mold_version": 9,
+  "mold_version": 10,
   "parameters": {
     "minimum_refund_amount": 1,
     "amount_paid_cap_percent": 100,
@@ -7,7 +7,8 @@
     "refund_approval_limit": null,
     "refund_eligibility_window": null,
     "minor_units_per_major_unit": null,
-    "transient_retry_limit": 1
+    "transient_retry_limit": 1,
+    "refund_notification_channel": "#approvals"
   },
   "guard": {
     "approval_limit": null,

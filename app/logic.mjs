@@ -387,16 +387,37 @@ async function submit(ctx, op) {
   return finish(ctx, op);
 }
 
+// R19-R21: team chat post for a confirmed refund; own completion flag, same key on retries.
+async function notifyTeam(ctx, op) {
+  if (op.notified) return;
+  const P = ctx.policy.parameters;
+  const channel = P.refund_notification_channel;
+  if (!channel) return;
+  const status = op.status === 'settled' ? 'settled' : 'accepted (initiated)';
+  const text = `Refund ${ctx.money.fmt(op.cents)} (${op.cents} minor units) for order ${op.order_id}, ticket ${op.ticket_id}: ${status}.`;
+  try {
+    const r = await eff(ctx, 'teamchat_post', { channel, text }, `notify:${op.order_id}:${op.ticket_id}`, { attempts: 1 + (P.transient_retry_limit || 0) });
+    if (errOf(r)) throw new Error(errOf(r));
+    op.notified = true;
+    await ctx.state.set(`op:${op.ticket_id}`, op);
+  } catch (e) {
+    op.notify_failed = true;
+    await ctx.state.set(`op:${op.ticket_id}`, op);
+    await handoff(ctx, { ticket_id: op.ticket_id, order_id: op.order_id, reason: 'team chat refund notification unresolved', refund_key: op.key });
+  }
+}
+
 // R8/R9: final reply, then solved. Safe to repeat.
 async function finish(ctx, op) {
   const fmt = (c) => ctx.money.fmt(c);
+  await notifyTeam(ctx, op); // R19-R21: independent of the customer reply
   if (!op.replied) {
     const settled = op.status === 'settled';
     const r = await tell(ctx, op.ticket_id, settled ? 'settled' : 'outcome', settled ? settledText(ctx, op.cents) : submitted(ctx, op.cents, op.asked), settled ? 'solved' : 'pending',
       { order_id: op.order_id, requested: op.asked, proposed: op.cents, refund_key: op.key });
     if (r.sent) { op.replied = true; await ctx.state.set(`op:${op.ticket_id}`, op); }
   }
-  return { status: 'handled', summary: `refund of ${fmt(op.cents)} ${op.status === 'settled' ? 'settled' : 'submitted'} once; customer told, ticket ${op.status === 'settled' ? 'solved' : 'pending'} (R2, R3, R4, R9, R13, R14, R15)` };
+  return { status: 'handled', summary: `refund of ${fmt(op.cents)} ${op.status === 'settled' ? 'settled' : 'submitted'} once; customer told, ticket ${op.status === 'settled' ? 'solved' : 'pending'} (R2, R3, R4, R9, R13, R14, R15, R19, R20, R21)${op.notified ? '; team notified' : '; team notice unresolved'}` };
 }
 
 async function resume(ctx, ticketId, op) {

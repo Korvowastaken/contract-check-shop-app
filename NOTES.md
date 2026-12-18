@@ -1,11 +1,9 @@
-# Round notes (mold v9, order check-order-1)
-- R3: full-refund wording widened ("the rest of what I paid", "everything I paid", "all the money"); capped by R2/R4.
-- R4: exhausted balance (remaining < minimum_refund_amount) is checked before the amount is read: explain, no money, solved. "one more cent"/"1 extra cent" now read as 1 cent.
-- R13: reply says "initiated ... to your original payment card", explains a reduced amount; uncertain outcome says "remains under review".
-- R12: attempts = 1 + transient_retry_limit with the same key, then staff hand-off, ticket open (tested with two 503s).
-- Summaries now use mold v9 rule ids (R10/R12/R14/R15/R18 ...), were v7 ids.
-- R6/R16/R11/R10 behaviour unchanged from last round (other order in text, store credit, duplicates -> staff, ticket open).
-- Settlement matching: refund_id, then order+amount over orderlist:<order>; dedupe by event_id; solved on settlement.
-- Open: no helpdesk_note tool in this world, so internal notes are state records (op:<ticket>, refundref:<id>) only.
-- Open: refund.settled field names guessed; refund_eligibility_window unit/value null (no window applied).
-- Tests: tests/*.test.mjs (run `node --test tests/*.test.mjs`; 15 pass; round.test.mjs covers T-301/404/513/731).
+# Round notes (mold v10, change check-change-1)
+- Change: every accepted refund is also posted via teamchat_post to refund_notification_channel (#approvals), R19-R21.
+- Post happens in finish() right after acceptance, before the customer reply; key notify:<order>:<ticket>; op.notified tracks it separately.
+- Retries: attempts = 1 + transient_retry_limit with the same key; on failure a staff hand-off record is kept, refund/reply unaffected.
+- Re-sent tickets and settlement events resume an unfinished post (finish() is rerun) and never repeat a done one.
+- Message has order, ticket, amount (cents) and status; no customer personal data.
+- Everything else unchanged. Tests: node --test tests/*.test.mjs (17 pass; notify.test.mjs is new).
+- Open: uncertain-outcome refunds (status unresolved) are not recovered/posted on a later settlement (R20/D29).
+- Open: refund.settled field names guessed; no helpdesk_note tool, notes are state records.
