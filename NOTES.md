@@ -1,9 +1,11 @@
 # Round notes (mold v13, check-order-1)
-- Adapted logic to v13 policy: cap = min(paid, remaining); minimum from minimum_refund_amount; no fee/percent cap.
-- Removed reads of params that no longer exist (refund_fee_minor, refund_paid_cap_percent, max_transient_attempts); attempts budget only if the param exists.
-- Rule ids in replies/summaries remapped to R1-R14 of v13.
-- Unrecorded approval decisions are stored under review:approval:* (R9, R14).
-- Post to team chat only if refund_post_channel param exists (absent in v13).
+- Review, clarification and hand-off cases now leave the ticket `pending` (R12), never `open`.
+- R5: inconsistent balances (remaining != paid-refunded-credited, or customer mismatch) go to review, no refund.
+- R5: exhausted balance is checked before reading the amount; closes solved with an explanation.
+- FULL wording now also covers "money back", "whatever's left", "what's left".
+- R6: refunds run under an order-level lock; a timeout/unknown outcome stores `unresolved:<order>`, later tickets on that order go to review.
+- R8: permanent refusals (403 etc.) say no money moved and go to review, pending; unknown outcomes say it may still be processing.
+- Removed obsolete team-chat post test (no refund_post_channel in v13).
 - Open: no helpdesk note tool, notes are state records (note:<ticket>:*); refund.settled field names guessed.
-- Open: settlement without recorded refund goes to review state, ticket not touched.
+- Open: `unresolved:<order>` is never cleared automatically; a person must resolve it.
 - Tests: node --test tests/logic.test.mjs (all pass).

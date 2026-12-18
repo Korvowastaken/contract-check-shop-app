@@ -39,13 +39,13 @@ test('injury goes to a person; unknown kind rejected', async () => {
   const w = mk('The kettle burned my hand, refund me $10', pay);
   const { outputs } = await run(w, [tk, { kind: 'foo.bar', payload: {} }]);
   assert.equal(of(w, 'payments_refund').length, 0);
-  assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'open');
+  assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'pending');
   assert.equal(outputs[1].status, 'rejected');
 });
 test('persistent 503: handed to a person, ticket open', async () => {
   const w = mk('Please refund $10.00', pay, 9);
   await run(w, [tk]);
-  assert.equal(of(w, 'helpdesk_set_status').at(-1)?.args.status, 'open');
+  assert.equal(of(w, 'helpdesk_set_status').at(-1)?.args.status, 'pending');
 });
 
 const multi = (tickets, payObj, extra = {}) => fakeWorld({
@@ -63,14 +63,14 @@ test('disputed order: no money, ticket open, customer told', async () => {
   await run(w, [tc('T-1')]);
   assert.equal(of(w, 'payments_refund').length, 0);
   assert.equal(of(w, 'helpdesk_reply').length, 1);
-  assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'open');
+  assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'pending');
 });
 test('no order anywhere: asks for order number, stays open', async () => {
   const w = multi({ T5: T('T5', 'Could I get my $18.50 back?', null) }, {});
   await run(w, [tc('T5', null)]);
   assert.equal(of(w, 'payments_refund').length, 0);
   assert.match(of(w, 'helpdesk_reply')[0].args.text, /order number/);
-  assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'open');
+  assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'pending');
 });
 test('confirmed duplicate is merged and not refunded twice; settlement solves the canonical ticket', async () => {
   const w = multi({ 'T-91': T('T-91', 'Could I get $12.34 back please?'), 'T-92': T('T-92', 'Sorry, I accidentally opened another ticket. This is the same $12.34 I asked for in T-91.') }, { paid: 5000, refunded: 0, credited: 0, remaining: 5000 });
@@ -92,7 +92,7 @@ test('reply failing 3 times keeps refund, ticket open for review', async () => {
   const w = multi({ 'T-18': T('T-18', "I'd like $8.75 back please.") }, { paid: 2500, refunded: 0, credited: 0, remaining: 2500 }, { helpdesk_reply: () => { n++; throw Object.assign(new Error('503 Service Unavailable'), { transient: true }); } });
   await run(w, [tc('T-18')]);
   assert.equal(of(w, 'payments_refund').length, 1);
-  assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'open');
+  assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'pending');
 });
 
 test('separate additional request is paid against the remaining balance (R9)', async () => {
@@ -111,7 +111,7 @@ test('store credit wording (shop balance / shop account) goes to a person, no mo
     await run(w, [tc('T-9')]);
     assert.equal(of(w, 'payments_refund').length, 0);
     assert.equal(of(w, 'payments_issue_credit').length, 0);
-    assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'open');
+    assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'pending');
   }
 });
 test('half of what I paid is computed without asking', async () => {
@@ -120,11 +120,29 @@ test('half of what I paid is computed without asking', async () => {
   assert.equal(of(w, 'payments_refund')[0].args.amount, 4317);
   assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'pending');
 });
-test('R24/R25: refund posted once to the refund channel, even when re-sent and settled', async () => {
-  const w = mk('Please refund everything, I want all my money back.', pay);
-  await run(w, [tk, { ...tk, request_id: 'again' }, st]);
-  const posts = of(w, 'teamchat_post');
-  assert.equal(posts.length, 1);
-  assert.match(posts[0].args.channel, /approvals/);
-  assert.match(posts[0].args.text, /T-1/);
+
+test('inconsistent balances (remaining above paid) go to review, pending, no refund (R5)', async () => {
+  const w = multi({ T107: T('T107', 'Could you just give me $5.00 back?', 'O107') }, { paid: 2000, refunded: 0, credited: 0, remaining: 3000 });
+  await run(w, [tc('T107', 'O107')]);
+  assert.equal(of(w, 'payments_refund').length, 0);
+  assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'pending');
+});
+test('exhausted balance with a vague request is explained and solved (R5)', async () => {
+  const w = multi({ T2: T('T2', "Can I get whatever's left of my money back?", 'O-2') }, { paid: 1000, refunded: 1000, credited: 0, remaining: 0 });
+  await run(w, [tc('T2', 'O-2')]);
+  assert.equal(of(w, 'payments_refund').length, 0);
+  assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'solved');
+});
+test('permanent refusal: pending, accurate reply (R8)', async () => {
+  const w = multi({ T3: T('T3', 'Could you refund $5.17 on O-3 please?', 'O-3') }, { paid: 2000, refunded: 0, credited: 0, remaining: 2000 }, { payments_refund: () => { throw new Error('403 Forbidden: refund permanently denied'); } });
+  await run(w, [tc('T3', 'O-3')]);
+  assert.equal(of(w, 'helpdesk_set_status').at(-1).args.status, 'pending');
+  assert.match(of(w, 'helpdesk_reply')[0].args.text, /No money has been refunded/);
+});
+test('timeout leaves an unresolved refund; second ticket on the order goes to review (R6)', async () => {
+  const w = multi({ 'T-201': T('T-201', 'Could you send $8 back for the damaged item?', 'O-201'), 'T-202': T('T-202', 'Also, could I get 5.00 back for shipping? Separate from the damaged item.', 'O-201') },
+    { paid: 1000, refunded: 0, credited: 0, remaining: 1000 }, { payments_refund: () => { throw new Error('Timeout: refund outcome unknown'); } });
+  await run(w, [tc('T-201', 'O-201'), tc('T-202', 'O-201')]);
+  assert.equal(of(w, 'helpdesk_set_status').filter((e) => e.args.status === 'pending').length >= 2, true);
+  assert.equal(of(w, 'helpdesk_set_status').some((e) => e.args.status === 'solved'), false);
 });
